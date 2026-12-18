@@ -1,0 +1,34 @@
+# The manifest of the plugin kit and the preprocessors shared by Jennifer's own
+# apps (grimoire, cantrip, later lore) and the plugins in their own
+# repositories. It exists because jvc resolves nothing but a scoped deck: a
+# consumer pulls this repository in through `[sources]`, and every tag must
+# carry a manifest that declares the name the consumer asks for.
+#
+# It is never published. There is no `[package.urls] deck`, which publishing
+# requires, and the `@jennifer` scope is held by the registry's operator.
+#
+# A consumer declares it like this:
+#
+#   [decks]
+#   "@jennifer/plugins" = "^0.1.0"
+#
+#   [sources]
+#   "@jennifer/plugins" = "https://git.jennifer-lang.dev/jennifer-language/shared-plugins.git"
+
+[package]
+name = "@jennifer/plugins"
+version = "0.1.0"
+description = "The Grimoire plugin contract's kit and the preprocessors shared by Jennifer's own apps"
+license = "LGPL-3.0-only"
+authors = ["mplx <mplx@jennifer-lang.dev>"]
+keywords = ["plugins", "markdown", "preprocessor", "grimoire", "cantrip", "katex", "mermaid"]
+# `lastmod.j` runs git, `katex.j` katex and `mermaid.j` a Mermaid renderer, so
+# they declare `exec` and are the modules a build without it refuses; the kit
+# and the other preprocessors load on jennifer-tiny.
+capabilities = ["exec"]
+
+[package.urls]
+homepage = "https://grimoire.jennifer-lang.dev/docs/plugins.html"
+
+[engines]
+jennifer = ">=0.30.0"

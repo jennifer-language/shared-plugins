@@ -1,0 +1,8 @@
+# jvc vendor tree
+vendor/
+.jvc/
+
+# Editors and operating systems
+*.swp
+*~
+.DS_Store
