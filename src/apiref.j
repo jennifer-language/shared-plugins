@@ -259,7 +259,7 @@ func reference(root as string, level as int, private as bool) {
  * @return {string} the chapter, expanded
  * @throws {Error} kind "plugin" when a directive names a path with no sources
  */
-export func expand(content as string, level as int, private as bool) {
+export func expand(content as string, level as int, private as bool) as string {
     def out as list of string;
     for (def line in strings.split($content, "\n")) {
         def esc as regex.Match init regex.find(ESCAPED, $line);

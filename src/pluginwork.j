@@ -78,7 +78,11 @@ func runShare(worker as func, context as json.Value, share as Share) {
  * @return {list of string} what each call returned
  * @throws {Error} the first failure in item order
  */
-export func work(jobs as int, worker as func, context as json.Value, items as list of json.Value) {
+export func work(
+    jobs as int,
+    worker as func,
+    context as json.Value,
+    items as list of json.Value) as list of string {
     def count as int init len($items);
     def values as list of string;
     if ($count == 0) {

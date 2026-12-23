@@ -58,7 +58,7 @@ export def struct Term {
  * @param text {string} the heading text
  * @return {string} the fragment, without the `#`
  */
-export func slugify(text as string) {
+export func slugify(text as string) as string {
     def lowered as string init strings.lower(strings.fold($text));
     def out as list of string;
     for (def ch in strings.chars($lowered)) {
@@ -99,7 +99,7 @@ func headingAt(line as string, depth as int) {
  * @param depth {int} the heading level the definitions sit at
  * @return {list of Term} the terms, in the order the chapter defines them
  */
-export func termsIn(content as string, depth as int) {
+export func termsIn(content as string, depth as int) as list of Term {
     def out as list of Term;
     def fenced as bool init false;
     for (def line in strings.split($content, "\n")) {
@@ -131,7 +131,7 @@ export func termsIn(content as string, depth as int) {
  * @return {list of Term} the aliases, with the anchors they resolve to
  * @throws {Error} kind "plugin" when the file is missing or names an unknown term
  */
-export func aliasesIn(file as string, defined as list of Term) {
+export func aliasesIn(file as string, defined as list of Term) as list of Term {
     def out as list of Term;
     if (not fs.isFile($file)) {
         kit.fail("terms file not found: " + $file);
@@ -178,7 +178,7 @@ func negativeLength(term as Term) {
  * @param extra {list of Term} what the terms file adds
  * @return {list of Term} all of them, in matching order
  */
-export func ordered(chapter as list of Term, extra as list of Term) {
+export func ordered(chapter as list of Term, extra as list of Term) as list of Term {
     def all as list of Term init $chapter;
     for (def term in $extra) {
         $all[] = $term;
@@ -248,7 +248,7 @@ func wordAt(text as string, i as int) {
  * @param word {string} the term to look for
  * @return {int} the index of the first whole-word occurrence, or -1
  */
-export func wordIndex(line as string, word as string) {
+export func wordIndex(line as string, word as string) as int {
     def hay as string init strings.lower(masked($line));
     def needle as string init strings.lower($word);
     if ($needle == "") {
@@ -293,7 +293,7 @@ func segments(p as string) {
  * @param chapter {string} the glossary chapter
  * @return {string} the path to write in the link
  */
-export func linkTo(src as string, chapter as string) {
+export func linkTo(src as string, chapter as string) as string {
     def here as list of string init segments(path.dir($src));
     def there as list of string init segments($chapter);
     def same as int init 0;
@@ -328,7 +328,7 @@ func skippable(line as string) {
  * @param target {string} the glossary chapter, as a path from this chapter
  * @return {string} the chapter, with the links in it
  */
-export func link(content as string, terms as list of Term, target as string) {
+export func link(content as string, terms as list of Term, target as string) as string {
     def lines as list of string init strings.split($content, "\n");
     def linked as map of string to int;
     # Linking a term adds no line and no fence, so this holds for every term.

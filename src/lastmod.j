@@ -58,7 +58,7 @@ func isCheckout(dir as string) {
  * @param format {string} a strftime layout
  * @return {string} the date, or "" when git has nothing to say about the file
  */
-export func dateOf(dir as string, file as string, format as string) {
+export func dateOf(dir as string, file as string, format as string) as string {
     def result as kit.Ran init kit.runProgram(
         [
             "git",
@@ -89,7 +89,7 @@ export func dateOf(dir as string, file as string, format as string) {
  * @param date {string} the date, already formatted
  * @return {string} the chapter, with the line appended
  */
-export func stamped(content as string, label as string, date as string) {
+export func stamped(content as string, label as string, date as string) as string {
     if ($date == "") {
         return $content;
     }
@@ -118,7 +118,7 @@ func labelOf(req as json.Value) {
  * @param req {json.Value} the decoded request
  * @return {string} the JSON reply
  */
-export func replyFor(req as json.Value) {
+export func replyFor(req as json.Value) as string {
     def root as string init json.asString($req, "/book/src");
     def replies as list of string;
     if (isCheckout($root)) {

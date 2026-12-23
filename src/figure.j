@@ -56,7 +56,7 @@ export def struct Picture {
  * @param dest {string} everything between the parentheses
  * @return {Picture} the picture, with its title split off
  */
-export func pictureOf(alt as string, dest as string) {
+export func pictureOf(alt as string, dest as string) as Picture {
     def rest as string init strings.trim($dest);
     def title as string init "";
     for (def quote in ['"', "'"]) {
@@ -86,7 +86,7 @@ export func pictureOf(alt as string, dest as string) {
  * @return {string} the caption text
  * @throws {Error} kind "plugin" when `source` is none of the three
  */
-export func captionOf(picture as Picture, source as string) {
+export func captionOf(picture as Picture, source as string) as string {
     match ($source) {
         when "auto" { if ($picture.title != "") {
             return $picture.title;
@@ -127,7 +127,7 @@ func asHtml(picture as Picture, caption as string) {
  * @return {string} the chapter
  * @throws {Error} kind "plugin" when `source` is not one of the three
  */
-export func expand(content as string, source as string, markup as bool) {
+export func expand(content as string, source as string, markup as bool) as string {
     def out as list of string;
     def lines as list of string init strings.split($content, "\n");
     def fenced as list of bool init kit.fencedLines($content);

@@ -63,7 +63,7 @@ def const RESERVED as list of string init ["command", "args"];
  * The contract version this kit speaks: `1`.
  * @return {int} the api number
  */
-export func api() {
+export func api() as int {
     return API;
 }
 
@@ -71,7 +71,7 @@ export func api() {
  * The features the Grimoire this kit ships with offers.
  * @return {list of string} the feature names
  */
-export func features() {
+export func features() as list of string {
     return FEATURES;
 }
 
@@ -79,7 +79,7 @@ export func features() {
  * The Grimoire version that first offered the `files` feature.
  * @return {string} a version number
  */
-export func filesSince() {
+export func filesSince() as string {
     return FILES_SINCE;
 }
 
@@ -106,7 +106,7 @@ func decodeRequest(text as string) {
  * @throws {Error} kind "plugin" for an empty request, one that is not a JSON
  *   object or lacks `api` / `kind`, another api or the other kind
  */
-export func request(text as string, kind as string) {
+export func request(text as string, kind as string) as json.Value {
     if (strings.trim($text) == "") {
         fail("no request on stdin");
     }
@@ -137,7 +137,7 @@ export func request(text as string, kind as string) {
  * @param message {string} what went wrong
  * @return {int} 1, the status to exit with
  */
-export func report(name as string, message as string) {
+export func report(name as string, message as string) as int {
     io.eprintf("%s: %s\n", $name, $message);
     return 1;
 }
@@ -171,7 +171,7 @@ export func run(name as string, reply as func(string) as string, request as stri
  * @param name {string} the feature, such as "files"
  * @return {bool} true when `features` lists it
  */
-export func hasFeature(req as json.Value, name as string) {
+export func hasFeature(req as json.Value, name as string) as bool {
     if (json.typeOf($req, "/features") != "list") {
         return false;
     }
@@ -191,7 +191,7 @@ export func hasFeature(req as json.Value, name as string) {
  * @param name {string} the feature, such as "mathml"
  * @throws {Error} kind "plugin" when the request does not offer it
  */
-export func requireFeature(req as json.Value, name as string) {
+export func requireFeature(req as json.Value, name as string) as null {
     if (hasFeature($req, $name)) {
         return;
     }
@@ -211,7 +211,7 @@ export func requireFeature(req as json.Value, name as string) {
  * @throws {Error} kind "plugin" naming the Grimoire version needed, when the
  *   request does not offer `files`
  */
-export func requireFiles(req as json.Value) {
+export func requireFiles(req as json.Value) as string {
     requireFeature($req, "files");
     if (json.typeOf($req, "/plugin/files") != "string" or
         not fs.isDir(json.asString($req, "/plugin/files"))) {
@@ -228,7 +228,7 @@ export func requireFiles(req as json.Value) {
  * @param content {string} its new Markdown
  * @return {string} the chapter as a JSON object
  */
-export func chapterReply(src as string, content as string) {
+export func chapterReply(src as string, content as string) as string {
     return '{"src":' + json.encode($src) + ',"content":' + json.encode($content) + '}';
 }
 
@@ -237,7 +237,7 @@ export func chapterReply(src as string, content as string) {
  * @param chapters {list of string} what `chapterReply` built, in book order
  * @return {string} the reply
  */
-export func preprocessorReply(chapters as list of string) {
+export func preprocessorReply(chapters as list of string) as string {
     return '{"api":' + convert.toString(API) + ',"chapters":[' + strings.join($chapters, ",") +
         ']}';
 }
@@ -258,7 +258,7 @@ func encodedList(items as list of string) {
  * @param warnings {list of string} warnings for the build to print
  * @return {string} the reply
  */
-export func rendererReply(written as list of string, warnings as list of string) {
+export func rendererReply(written as list of string, warnings as list of string) as string {
     def out as string init '{"api":' + convert.toString(API);
     if (len($written) > 0) {
         $out = $out + ',"written":' + encodedList($written);
@@ -277,7 +277,7 @@ export func rendererReply(written as list of string, warnings as list of string)
  * @param message {string} what is wrong
  * @throws {Error} kind "plugin"
  */
-export func fail(message as string) {
+export func fail(message as string) as null {
     throw Error{kind: "plugin", message: $message, file: "", line: 0, col: 0};
 }
 
@@ -291,7 +291,7 @@ export func fail(message as string) {
  * @param message {string} what is wrong there
  * @throws {Error} of the kind given
  */
-export func failAt(kind as string, chapter as string, line as int, message as string) {
+export func failAt(kind as string, chapter as string, line as int, message as string) as null {
     throw Error{
         kind: $kind,
         message: $chapter + ":" + convert.toString($line) + ": " + $message,
@@ -307,7 +307,7 @@ export func failAt(kind as string, chapter as string, line as int, message as st
  * @param message {string} which cap, and its value
  * @throws {Error} kind "limit"
  */
-export func limit(message as string) {
+export func limit(message as string) as null {
     throw Error{kind: "limit", message: $message, file: "", line: 0, col: 0};
 }
 
@@ -317,7 +317,7 @@ export func limit(message as string) {
  * Grimoire's own keys in a plugin's table, `command` and `args`.
  * @return {list of string} the reserved keys
  */
-export func reservedKeys() {
+export func reservedKeys() as list of string {
     return RESERVED;
 }
 
@@ -326,7 +326,7 @@ export func reservedKeys() {
  * @param key {string} a settings key, which may hold either
  * @return {string} the segment
  */
-export func pointerKey(key as string) {
+export func pointerKey(key as string) as string {
     return strings.replace(strings.replace($key, "~", "~0"), "/", "~1");
 }
 
@@ -346,7 +346,7 @@ func wrongType(key as string, want as string, req as json.Value) {
  * @param key {string} the key
  * @return {bool} true when it is there
  */
-export func hasSetting(req as json.Value, key as string) {
+export func hasSetting(req as json.Value, key as string) as bool {
     return json.has($req, settingAt($key));
 }
 
@@ -355,7 +355,7 @@ export func hasSetting(req as json.Value, key as string) {
  * @param req {json.Value} the decoded request
  * @return {list of string} the plugin's keys
  */
-export func settingKeys(req as json.Value) {
+export func settingKeys(req as json.Value) as list of string {
     def out as list of string;
     if (json.typeOf($req, "/plugin/settings") != "map") {
         return $out;
@@ -375,7 +375,7 @@ export func settingKeys(req as json.Value) {
  * @param known {list of string} the plugin's own keys
  * @throws {Error} kind "plugin" naming the key and the ones there are
  */
-export func checkSettings(req as json.Value, known as list of string) {
+export func checkSettings(req as json.Value, known as list of string) as null {
     if (json.typeOf($req, "/plugin/settings") == "missing") {
         return;
     }
@@ -397,7 +397,7 @@ export func checkSettings(req as json.Value, known as list of string) {
  * @return {string} the value
  * @throws {Error} kind "plugin" when it is set to something else
  */
-export func settingText(req as json.Value, key as string, fallback as string) {
+export func settingText(req as json.Value, key as string, fallback as string) as string {
     if (not hasSetting($req, $key)) {
         return $fallback;
     }
@@ -415,7 +415,7 @@ export func settingText(req as json.Value, key as string, fallback as string) {
  * @return {bool} the value
  * @throws {Error} kind "plugin" when it is set to something else
  */
-export func settingBool(req as json.Value, key as string, fallback as bool) {
+export func settingBool(req as json.Value, key as string, fallback as bool) as bool {
     if (not hasSetting($req, $key)) {
         return $fallback;
     }
@@ -433,7 +433,7 @@ export func settingBool(req as json.Value, key as string, fallback as bool) {
  * @return {int} the value
  * @throws {Error} kind "plugin" when it is set to something else
  */
-export func settingInt(req as json.Value, key as string, fallback as int) {
+export func settingInt(req as json.Value, key as string, fallback as int) as int {
     if (not hasSetting($req, $key)) {
         return $fallback;
     }
@@ -451,7 +451,7 @@ export func settingInt(req as json.Value, key as string, fallback as int) {
  * @return {float} the value
  * @throws {Error} kind "plugin" when it is set to something else
  */
-export func settingNumber(req as json.Value, key as string, fallback as float) {
+export func settingNumber(req as json.Value, key as string, fallback as float) as float {
     if (not hasSetting($req, $key)) {
         return $fallback;
     }
@@ -473,7 +473,10 @@ export func settingNumber(req as json.Value, key as string, fallback as float) {
  * @return {list of string} the value
  * @throws {Error} kind "plugin" when it is set to something else
  */
-export func settingTexts(req as json.Value, key as string, fallback as list of string) {
+export func settingTexts(
+    req as json.Value,
+    key as string,
+    fallback as list of string) as list of string {
     if (not hasSetting($req, $key)) {
         return $fallback;
     }
@@ -534,7 +537,7 @@ def struct Leading {
  * @param line {string} one line
  * @return {string} the line
  */
-export func chomp(line as string) {
+export func chomp(line as string) as string {
     if (strings.endsWith($line, "\r")) {
         return $line[..len($line) - 1];
     }
@@ -599,7 +602,7 @@ def const NO_FENCE as Fence init Fence{
  * @param line {string} one line
  * @return {Fence} `mark`, `size`, `width`, `indent` and `info` set
  */
-export func openerOf(line as string) {
+export func openerOf(line as string) as Fence {
     def none as Fence init NO_FENCE;
     def text as string init chomp($line);
     # Most lines are prose: no backtick or tilde after the indentation means no
@@ -643,7 +646,7 @@ export func openerOf(line as string) {
  * @param open {Fence} what `openerOf` read
  * @return {bool} true when it closes
  */
-export func closes(line as string, open as Fence) {
+export func closes(line as string, open as Fence) as bool {
     def text as string init chomp($line);
     def lead as Leading init leading($text);
     if ($lead.width > 3) {
@@ -662,7 +665,7 @@ export func closes(line as string, open as Fence) {
  * @param info {string} the info string
  * @return {string} the language, or ""
  */
-export func languageOf(info as string) {
+export func languageOf(info as string) as string {
     def trimmed as string init strings.trim($info);
     if ($trimmed == "") {
         return "";
@@ -699,7 +702,7 @@ func unindent(line as string, width as int) {
  * @param content {string} the chapter's Markdown
  * @return {list of Fence} the fences
  */
-export func fencesIn(content as string) {
+export func fencesIn(content as string) as list of Fence {
     def out as list of Fence;
     def lines as list of string init strings.split($content, "\n");
     def i as int init 0;
@@ -747,7 +750,7 @@ export func fencesIn(content as string) {
  * @param content {string} the chapter's Markdown
  * @return {list of bool} one per line of `strings.split(content, "\n")`
  */
-export func fencedLines(content as string) {
+export func fencedLines(content as string) as list of bool {
     def out as list of bool;
     def lines as list of string init strings.split($content, "\n");
     for (def i in 0..len($lines)) {
@@ -768,7 +771,7 @@ export func fencedLines(content as string) {
  * `_generated`.
  * @return {string} the name
  */
-export func generatedName() {
+export func generatedName() as string {
     return GENERATED;
 }
 
@@ -780,7 +783,7 @@ export func generatedName() {
  * @param file {string} the file's name in `plugin.files`
  * @return {string} the link, such as `../_generated/mermaid/ab12.svg`
  */
-export func generatedLink(chapter as string, plugin as string, file as string) {
+export func generatedLink(chapter as string, plugin as string, file as string) as string {
     def up as string init strings.replicate("../", strings.count($chapter, "/"));
     return $up + GENERATED + "/" + $plugin + "/" + $file;
 }
@@ -794,7 +797,7 @@ export func generatedLink(chapter as string, plugin as string, file as string) {
  * @return {string} the name
  * @throws {Error} kind "plugin" for a digit count out of range
  */
-export func contentName(parts as list of string, digits as int) {
+export func contentName(parts as list of string, digits as int) as string {
     if ($digits < 1 or $digits > 64) {
         fail("a content name has 1 to 64 hex digits");
     }
@@ -828,7 +831,7 @@ export def struct Ran {
  * @param text {string} a program's output
  * @return {string} the line, or ""
  */
-export func firstLine(text as string) {
+export func firstLine(text as string) as string {
     for (def line in strings.split($text, "\n")) {
         if (strings.trim($line) != "") {
             return strings.trim($line);
@@ -844,7 +847,7 @@ export func firstLine(text as string) {
  * @param input {string} what goes on its stdin
  * @return {Ran} what happened
  */
-export func runProgram(argv as list of string, input as string) {
+export func runProgram(argv as list of string, input as string) as Ran {
     def out as Ran init Ran{started: false, exitCode: -1, stdout: "", stderr: "", message: ""};
     def result as os.Result;
     try {
@@ -878,7 +881,11 @@ export func runProgram(argv as list of string, input as string) {
  * @param setting {string} the setting that names the program's path
  * @return {string} the message
  */
-export func missingProgram(program as string, why as string, install as string, setting as string) {
+export func missingProgram(
+    program as string,
+    why as string,
+    install as string,
+    setting as string) as string {
     return "cannot run " + $program + " (" + $why + "); install " + $install + ", or set `" +
         $setting + "` to where it is";
 }
@@ -888,7 +895,7 @@ export func missingProgram(program as string, why as string, install as string, 
  * @param command {string} a bare command name
  * @return {string} its path, or "" when there is none
  */
-export func onPath(command as string) {
+export func onPath(command as string) as string {
     def raw as string init os.getEnv("PATH");
     if ($raw == "") {
         return "";

@@ -140,7 +140,7 @@ def const SHORTCODES as map of string to list of int init {
  * @param points {list of int} the codepoints, in order
  * @return {string} the character, variation selectors included
  */
-export func characterOf(points as list of int) {
+export func characterOf(points as list of int) as string {
     def out as string init "";
     for (def point in $points) {
         $out = $out + convert.fromCodepoint($point);
@@ -158,7 +158,7 @@ export func characterOf(points as list of int) {
  *   the characters they stand for
  * @throws {Error} kind "plugin" when an added entry is not a piece of text
  */
-export func table(req as json.Value) {
+export func table(req as json.Value) as map of string to string {
     def out as map of string to string;
     for (def name in maps.keys(SHORTCODES)) {
         $out[$name] = characterOf(SHORTCODES[$name]);
@@ -241,7 +241,7 @@ func expandLine(line as string, codes as map of string to string) {
  * @param codes {map of string to string} the shortcodes this build knows
  * @return {string} the chapter
  */
-export func expand(content as string, codes as map of string to string) {
+export func expand(content as string, codes as map of string to string) as string {
     def out as list of string;
     def lines as list of string init strings.split($content, "\n");
     def fenced as list of bool init kit.fencedLines($content);

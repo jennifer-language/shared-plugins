@@ -64,7 +64,7 @@ func textOf(req as json.Value, at as string, name as string) {
  * @throws {Error} kind "plugin" when a value has no printable shape, or a named
  *   environment variable is not set
  */
-export func valuesOf(req as json.Value) {
+export func valuesOf(req as json.Value) as map of string to string {
     def out as map of string to string;
     $out["book.title"] = json.asString($req, "/book/title");
     $out["book.description"] = json.asString($req, "/book/description");
@@ -133,7 +133,7 @@ export func expand(
     content as string,
     values as map of string to string,
     strict as bool,
-    where as string) {
+    where as string) as string {
     def out as list of string;
     def lines as list of string init strings.split($content, "\n");
     def fenced as list of bool init kit.fencedLines($content);
