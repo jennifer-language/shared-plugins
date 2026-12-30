@@ -19,7 +19,7 @@ env:
   # checksummed .deb) or a commit of Jennifer's main branch (built with Go).
   # It is the floor in deck.toml. Not named JENNIFER: tools/check.sh reads
   # that as the path of the interpreter to run.
-  JENNIFER_REF: "0.30.0"
+  JENNIFER_REF: "0.31.0"
 
 jobs:
   check:

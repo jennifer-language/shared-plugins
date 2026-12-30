@@ -31,4 +31,4 @@ capabilities = ["exec"]
 homepage = "https://grimoire.jennifer-lang.dev/docs/plugins.html"
 
 [engines]
-jennifer = ">=0.30.0"
+jennifer = ">=0.31.0"

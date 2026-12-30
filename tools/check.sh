@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
 #
-# The gate: formatting, no em-dashes, lint, docblocks and every test. This is
-# what CI runs; run it before a commit. JENNIFER picks the interpreter.
+# The gate: formatting, no em-dashes, lint, docblocks, version pragmas and every
+# test. This is what CI runs; run it before a commit. JENNIFER picks the
+# interpreter.
 
 set -eu
 
@@ -52,6 +53,17 @@ else
     echo "  $entry is missing: jvc refuses to vendor a deck without it"
     status=1
 fi
+
+step "the floor"
+# Each file's version pragma is the manifest's [engines] floor.
+floor="$(sed -n 's/^jennifer = "\(.*\)"$/\1/p' deck.toml)"
+for m in src/*.j; do
+    if ! grep -qxF "# pragma-jennifer-version: $floor" "$m"; then
+        echo "  $m: its pragma-jennifer-version is not $floor"
+        status=1
+    fi
+done
+echo "$floor"
 
 step "every module has its test"
 for m in src/*.j; do
