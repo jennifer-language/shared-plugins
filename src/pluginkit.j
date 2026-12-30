@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <jennifer@mplx.dev>
-# pragma-jennifer-version: >=0.30.0
+# pragma-jennifer-version: >=0.31.0
 
 /**
  * The plugin kit: what a Grimoire plugin written in Jennifer needs from the
@@ -13,12 +13,13 @@
  * The file imports nothing but the standard library, so it works in a plugin
  * that takes nothing else from the deck.
  *
- * What it covers: reading a request and checking its api and kind, the
- * features (`files`, `mathml`), the `reply` entry point and the `run` wrapper a
- * launcher exits through, building replies, settings, errors, CommonMark
- * fences, links into `_generated`, content-hash names, and running another
- * program. Bounded concurrent work is in `pluginwork.j`, a module of its own
- * that only a plugin running work in parallel imports.
+ * What it covers: reading and checking a request, the features (`files`,
+ * `mathml`), the `reply` entry point and the `run` wrapper a launcher exits
+ * through, building replies, settings, errors, what each line of a chapter is
+ * (fences and other code, prose, headings, HTML) and its code spans, links into
+ * `_generated`, content-hash names, and running another program. Bounded
+ * concurrent work is in `pluginwork.j`, a module of its own that only a plugin
+ * running work in parallel imports.
  * @module pluginkit
  * @author mplx <jennifer@mplx.dev>
  * @license LGPL-3.0-only
@@ -34,6 +35,7 @@ use maps;
 use convert;
 use regex;
 use hash;
+use math;
 use encoding;
 
 # The contract version: what a request carries and a reply has to claim.
@@ -99,12 +101,14 @@ func decodeRequest(text as string) {
 
 /**
  * Read a request and check that it is one this plugin can answer: something
- * on stdin, api 1, and the kind of plugin it is.
+ * on stdin, api 1, the kind of plugin it is, and for a preprocessor the
+ * chapters and `book.src`.
  * @param text {string} the request as read from stdin
  * @param kind {string} "preprocessor" or "renderer": what this plugin is
  * @return {json.Value} the decoded request
  * @throws {Error} kind "plugin" for an empty request, one that is not a JSON
- *   object or lacks `api` / `kind`, another api or the other kind
+ *   object or lacks a field or has one of another type, another api or the
+ *   other kind
  */
 export func request(text as string, kind as string) as json.Value {
     if (strings.trim($text) == "") {
@@ -127,7 +131,68 @@ export func request(text as string, kind as string) as json.Value {
     if (json.asString($req, "/kind") != $kind) {
         fail("this is a " + $kind + "; the request asks for a " + json.asString($req, "/kind"));
     }
+    if ($kind == "preprocessor") {
+        checkChapters($req);
+    }
     return $req;
+}
+
+# The fields every preprocessor reads.
+func checkChapters(req as json.Value) {
+    needField($req, "/book", "map", "an object");
+    needField($req, "/book/src", "string", "a string");
+    needField($req, "/chapters", "list", "a list");
+    for (def i in 0..json.length($req, "/chapters")) {
+        def at as string init "/chapters/" + convert.toString($i);
+        needField($req, $at, "map", "an object");
+        needField($req, $at + "/src", "string", "a string");
+        needField($req, $at + "/content", "string", "a string");
+    }
+}
+
+# A field of the request that has to be there, as `want`.
+func needField(req as json.Value, at as string, want as string, article as string) {
+    def got as string init json.typeOf($req, $at);
+    if ($got != $want) {
+        fail("the request's " + strings.replace($at[1..], "/", ".") + " must be " + $article +
+            ", not " + $got);
+    }
+}
+
+/**
+ * One of the book's own strings: `title`, `description`, `language`.
+ * @param req {json.Value} the decoded request
+ * @param key {string} the key in `book`
+ * @return {string} the value, or "" when the request leaves it out
+ * @throws {Error} kind "plugin" when it is not a string
+ */
+export func bookText(req as json.Value, key as string) as string {
+    def at as string init "/book/" + pointerKey($key);
+    if (json.typeOf($req, $at) == "missing") {
+        return "";
+    }
+    needField($req, $at, "string", "a string");
+    return json.asString($req, $at);
+}
+
+/**
+ * The book's authors.
+ * @param req {json.Value} the decoded request
+ * @return {list of string} the names; none when the request leaves them out
+ * @throws {Error} kind "plugin" when they are not a list of strings
+ */
+export func bookAuthors(req as json.Value) as list of string {
+    def out as list of string;
+    if (json.typeOf($req, "/book/authors") == "missing") {
+        return $out;
+    }
+    needField($req, "/book/authors", "list", "a list of strings");
+    for (def i in 0..json.length($req, "/book/authors")) {
+        def at as string init "/book/authors/" + convert.toString($i);
+        needField($req, $at, "string", "a string");
+        $out[] = json.asString($req, $at);
+    }
+    return $out;
 }
 
 /**
@@ -494,6 +559,23 @@ export func settingTexts(
     return $out;
 }
 
+/**
+ * The keys of a table setting, `[preprocessor.NAME.key]`.
+ * @param req {json.Value} the decoded request
+ * @param key {string} the key
+ * @return {list of string} its keys, in its order; none when it is not set
+ * @throws {Error} kind "plugin" when it is set to something else
+ */
+export func settingTable(req as json.Value, key as string) as list of string {
+    if (not hasSetting($req, $key)) {
+        return [];
+    }
+    if (json.typeOf($req, settingAt($key)) != "map") {
+        wrongType($key, "a table", $req);
+    }
+    return json.keys($req, settingAt($key));
+}
+
 # --- fences -----------------------------------------------------------
 
 /**
@@ -507,11 +589,16 @@ export func settingTexts(
  * @field closed {bool} whether a closing fence was found
  * @field mark {string} "`" or "~"
  * @field size {int} how many of them open it
- * @field width {int} the opener's indentation, in columns
- * @field indent {string} the opener's indentation, as written
+ * @field width {int} the opener's indentation in its container, in columns
+ * @field indent {string} what to start a line with that takes the fence's
+ *   place: the opener's indentation as written, the `>` of a block quote with
+ *   it
  * @field info {string} the info string, trimmed
- * @field body {string} the content, the opener's indentation taken off each
- *   line, each line ending in a newline; "" for an empty fence
+ * @field body {string} the content, without its container's prefix and the
+ *   opener's indentation, each line ending in a newline; "" for an empty fence
+ * @field lead {string} what stands in front of the fence on its first line:
+ *   `indent`, or the list marker of an item the fence opens (`- `)
+ * @field quoted {bool} whether it is in a block quote
  */
 export def struct Fence {
     first as int,
@@ -522,7 +609,9 @@ export def struct Fence {
     width as int,
     indent as string,
     info as string,
-    body as string
+    body as string,
+    lead as string,
+    quoted as bool
 };
 
 # An indentation: how many columns, tabs to the next multiple of four, and how
@@ -590,7 +679,9 @@ def const NO_FENCE as Fence init Fence{
     width: 0,
     indent: "",
     info: "",
-    body: ""
+    body: "",
+    lead: "",
+    quoted: false
 };
 
 /**
@@ -600,7 +691,7 @@ def const NO_FENCE as Fence init Fence{
  * tildes, then an info string, which after backticks may not hold a backtick.
  * Four columns is indented code, never a fence.
  * @param line {string} one line
- * @return {Fence} `mark`, `size`, `width`, `indent` and `info` set
+ * @return {Fence} `mark`, `size`, `width`, `indent`, `lead` and `info` set
  */
 export func openerOf(line as string) as Fence {
     def none as Fence init NO_FENCE;
@@ -635,6 +726,7 @@ export func openerOf(line as string) as Fence {
     $none.size = $size;
     $none.width = $lead.width;
     $none.indent = $text[..$lead.chars];
+    $none.lead = $none.indent;
     $none.info = $info;
     return $none;
 }
@@ -673,95 +765,810 @@ export func languageOf(info as string) as string {
     return regex.split('\s+', $trimmed)[0];
 }
 
-# A content line with up to `width` columns of spaces taken off, as CommonMark
-# does for a fence that is itself indented.
-func unindent(line as string, width as int) {
-    def text as string init chomp($line);
-    def n as int init 0;
-    def head as string init $text;
-    if (len($head) > $width) {
-        $head = $text[..$width];
+# --- blocks -----------------------------------------------------------
+#
+# One line-by-line reading of a chapter, with CommonMark's block rules: which
+# lines are code, prose, markup. The rules, and the two extensions with
+# containers of their own (definition lists and footnotes), are those of the
+# standard library's `markdown` module, which Grimoire and Cantrip render with.
+
+/**
+ * What the lines of a chapter are, one entry per line of
+ * `strings.split(content, "\n")`.
+ * @field kinds {list of string} "text" for prose (paragraphs, list items,
+ *   table rows), "heading", "fence", "code" (indented), "html",
+ *   "definition" (of a link reference), "rule", or "" for a blank line
+ * @field starts {list of int} the first line of the paragraph, heading or
+ *   other leaf block a line belongs to, -1 for a blank line; a table row
+ *   starts itself
+ * @field fences {list of Fence} the fenced code blocks, in order
+ * @field labels {map of string to bool} the labels links are defined for, as
+ *   `labelKey` writes them
+ */
+export def struct Blocks {
+    kinds as list of string,
+    starts as list of int,
+    fences as list of Fence,
+    labels as map of string to bool
+};
+
+# An open container: "quote", "item" (of a list), "desc" (a definition) or
+# "note" (a footnote). `offset` is how far in the lines of the last three are;
+# `bare` is the line of an item whose marker stands alone, else -1.
+def struct Box {
+    kind as string,
+    offset as int,
+    bare as int
+};
+
+# A line with a container's prefix taken off: what is left, and its column.
+def struct Cut {
+    ok as bool,
+    rest as string,
+    col as int
+};
+
+# A line with the prefixes of `count` open containers taken off.
+def struct Place {
+    count as int,
+    rest as string,
+    col as int
+};
+
+# A container a line opens, and what follows its marker.
+def struct Opened {
+    box as Box,
+    rest as string,
+    col as int
+};
+
+# A list marker: how far in the item's lines are, what follows it, and whether
+# it can interrupt a paragraph.
+def struct Marker {
+    ok as bool,
+    offset as int,
+    rest as string,
+    interrupts as bool
+};
+
+# The link reference definitions a paragraph starts with: how many of its
+# lines they take, and their labels.
+def struct Definitions {
+    lines as int,
+    labels as list of string
+};
+
+# Deeper than the renderer reads.
+def const MAX_NESTING as int init 100;
+
+# The characters a line that is not plain prose can start with.
+def const STARTERS as string init " \t>#`~<=-+*_0123456789[|:";
+
+# The tags that open an HTML block wherever they stand.
+def const HTML_TAGS as string init "address|article|aside|base|basefont|blockquote|body|caption|" +
+    "center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|" +
+    "frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|" +
+    "menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|" +
+    "tfoot|th|thead|title|tr|track|ul";
+def const HTML_KNOWN as string init '(?i)^</?(?:' + HTML_TAGS + ')(?:[\s>]|/>|$)';
+
+# Any other tag opens one when it is alone on its line.
+def const HTML_ALONE as string init '^(?:<[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*' +
+    '(?:\s*=\s*(?:[^\s"' + "'" + '=<>`]+|' + "'[^']*'" +
+    '|"[^"]*"))?)*\s*/?>|</[A-Za-z][A-Za-z0-9-]*\s*>)\s*$';
+
+# `[label]: destination "title"`, the title on the same line or the next.
+def const DEFINITION as string init '^[ \t]*\[((?:[^\[\]\\]|\\.)+)\]:[ \t]*\n?[ \t]*' +
+    '(?:<(?:[^<>\n\\]|\\.)*>|[^\s<]\S*)' +
+    '(?:(?:[ \t]*\n[ \t]*|[ \t]+)' + '(?:"(?:[^"\\]|\\(?s:.))*"|' + "'(?:[^'\\\\]|\\\\(?s:.))*'" +
+    '|\((?:[^()\\]|\\(?s:.))*\)))?[ \t]*(?:\n|$)';
+
+func isBlank(line as string) {
+    return strings.trimSet($line, " \t") == "";
+}
+
+# The leading spaces of a line whose indentation has no tabs left.
+func indentOf(line as string) {
+    return len($line) - len(strings.trimLeftSet($line, " "));
+}
+
+# The tabs in a line's indentation as spaces, to four-column stops counted from
+# the column the text starts at.
+func expandLead(line as string, col as int) {
+    if (not strings.contains($line, "\t")) {
+        return $line;
     }
-    for (def ch in strings.chars($head)) {
-        if ($ch != " ") {
+    def body as string init strings.trimLeftSet($line, " \t");
+    def at as int init $col;
+    for (def ch in strings.chars($line[..len($line) - len($body)])) {
+        if ($ch == "\t") {
+            $at = $at + 4 - $at % 4;
+        } else {
+            $at = $at + 1;
+        }
+    }
+    return strings.replicate(" ", $at - $col) + $body;
+}
+
+# A line from a column on, with its tabs as written; one the column splits
+# becomes the spaces left of it.
+func fromColumn(raw as string, col as int) {
+    if (not strings.contains($raw, "\t")) {
+        return $raw[$col..];
+    }
+    def at as int init 0;
+    def n as int init 0;
+    for (def ch in strings.chars($raw)) {
+        if ($at >= $col) {
             break;
         }
         $n = $n + 1;
+        if ($ch == "\t") {
+            $at = $at + 4 - $at % 4;
+        } else {
+            $at = $at + 1;
+        }
     }
-    return $text[$n..len($text)];
+    return strings.replicate(" ", $at - $col) + $raw[$n..];
+}
+
+# A fence's content line, less the containers' prefixes and up to `width`
+# columns of the opener's own indentation.
+func contentLine(raw as string, place as Place, width as int) {
+    if ($place.rest == "") {
+        return "";
+    }
+    return fromColumn($raw, $place.col + math.min(indentOf($place.rest), $width));
+}
+
+# A line without the `>` of a block quote and the space after it.
+func quoteCut(rest as string, col as int) {
+    def ind as int init indentOf($rest);
+    if ($ind > 3 or not strings.startsWith($rest[$ind..], ">")) {
+        return Cut{ok: false, rest: $rest, col: $col};
+    }
+    return spaceCut($rest[$ind + 1..], $col + $ind + 1);
+}
+
+# What follows a marker, less one space.
+func spaceCut(after as string, col as int) {
+    def rest as string init expandLead($after, $col);
+    if (strings.startsWith($rest, " ")) {
+        return Cut{ok: true, rest: $rest[1..], col: $col + 1};
+    }
+    return Cut{ok: true, rest: $rest, col: $col};
+}
+
+# The list marker a line starts with.
+func markerOf(rest as string, col as int) {
+    def out as Marker init Marker{ok: false, offset: 0, rest: "", interrupts: false};
+    def ind as int init indentOf($rest);
+    def m as regex.Match init regex.find('^(?:[-*+]|([0-9]{1,9})[.)])(?:[ \t]|$)', $rest[$ind..]);
+    if ($ind > 3 or $m.start != 0) {
+        return $out;
+    }
+    $out.ok = true;
+    def size as int init 1;
+    if ($m.groups[0] != "") {
+        $size = len($m.groups[0]) + 1;
+    }
+    def after as string init expandLead($rest[$ind + $size..], $col + $ind + $size);
+    if (isBlank($after)) {
+        $out.offset = $ind + $size + 1;
+        return $out;
+    }
+    $out.interrupts = $m.groups[0] == "" or convert.toInt($m.groups[0]) == 1;
+    # Five spaces or more: indented code, one space after the marker.
+    def gap as int init indentOf($after);
+    if ($gap >= 5) {
+        $gap = 1;
+    }
+    $out.offset = $ind + $size + $gap;
+    $out.rest = $after[$gap..];
+    return $out;
+}
+
+# The CommonMark type, 1 to 7, of the HTML block a line opens, or 0.
+func htmlType(t as string) {
+    if (regex.matches('(?i)^<(?:script|pre|style|textarea)(?:[\s>]|$)', $t)) {
+        return 1;
+    }
+    if (strings.startsWith($t, "<!--")) {
+        return 2;
+    }
+    if (strings.startsWith($t, "<?")) {
+        return 3;
+    }
+    if (regex.matches('^<![A-Za-z]', $t)) {
+        return 4;
+    }
+    if (strings.startsWith($t, "<![CDATA[")) {
+        return 5;
+    }
+    if (regex.matches(HTML_KNOWN, $t)) {
+        return 6;
+    }
+    if (regex.matches(HTML_ALONE, $t)) {
+        return 7;
+    }
+    return 0;
+}
+
+# Whether a line ends an HTML block of types 1 to 5; the others end at a blank
+# line.
+func endsHtml(kind as int, line as string) {
+    match ($kind) {
+        when 1 { return regex.matches('(?i)</(?:script|pre|style|textarea)>', $line); }
+        when 2 { return strings.contains($line, "-->"); }
+        when 3 { return strings.contains($line, "?>"); }
+        when 4 { return strings.contains($line, ">"); }
+        when 5 { return strings.contains($line, "]]>"); }
+        else { return false; }
+    }
+}
+
+func isRule(t as string) {
+    return regex.matches('^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$', $t);
+}
+
+# How many cells a table row has.
+func cellCount(row as string) {
+    def t as string init strings.trim(regex.replace('\\.', $row, "x"));
+    return strings.count(strings.trimSuffix(strings.trimPrefix($t, "|"), "|"), "|") + 1;
+}
+
+# Whether `row` is the delimiter row that makes the line above it a table's
+# header.
+func isDelimiter(header as string, row as string) {
+    return (strings.contains($header, "|") or strings.contains($row, "|")) and
+        regex.matches('^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$', $row) and
+        cellCount($header) == cellCount($row);
+}
+
+/**
+ * A link label as references are matched by: lower case, each run of white
+ * space one space.
+ * @param label {string} the text between the brackets
+ * @return {string} the key in `Blocks.labels`
+ */
+export func labelKey(label as string) as string {
+    return strings.lower(strings.trim(regex.replace('\s+', $label, " ")));
+}
+
+# The definitions at the start of a paragraph. `[^x]:` is a footnote.
+func definitionsIn(text as string) {
+    def out as Definitions;
+    def rest as string init $text;
+    while (strings.startsWith($rest, "[") and not strings.startsWith($rest, "[^")) {
+        def m as regex.Match init regex.find(DEFINITION, $rest);
+        if ($m.start != 0 or strings.trim($m.groups[0]) == "") {
+            break;
+        }
+        $out.labels[] = labelKey($m.groups[0]);
+        $out.lines = $out.lines + strings.count($m.text, "\n");
+        $rest = $rest[$m.end..];
+        if ($rest == "" and not strings.endsWith($m.text, "\n")) {
+            $out.lines = $out.lines + 1;
+        }
+    }
+    return $out;
+}
+
+# A fence as it ends on line `last`, its content joined.
+func ended(open as Fence, body as list of string, last as int, closed as bool) {
+    def out as Fence init $open;
+    $out.last = $last;
+    $out.closed = $closed;
+    if (len($body) > 0) {
+        $out.body = strings.join($body, "\n") + "\n";
+    }
+    return $out;
+}
+
+# What a line that replaces a fence starts with, from what stands in front of
+# the fence: block quote marks stay, a list marker becomes the indentation of
+# its item.
+func continued(lead as string) {
+    return regex.replace('[^ \t>]', regex.replace('\[\^[^\]\s]+\]: ?', $lead, "    "), " ");
+}
+
+# The open containers a line continues: how many of them, and the line without
+# their prefixes.
+func continuedBy(boxes as list of Box, raw as string, line as int) {
+    def out as Place init Place{count: 0, rest: expandLead($raw, 0), col: 0};
+    for (def box in $boxes) {
+        if ($box.kind == "quote") {
+            def cut as Cut init quoteCut($out.rest, $out.col);
+            if (not $cut.ok) {
+                return $out;
+            }
+            $out.rest = $cut.rest;
+            $out.col = $cut.col;
+        } elseif (isBlank($out.rest)) {
+            # An item that starts with a blank line ends at a second one.
+            if ($box.bare == $line - 1 and $box.bare >= 0 and $out.count == len($boxes) - 1) {
+                return $out;
+            }
+            $out.rest = "";
+        } elseif (indentOf($out.rest) >= $box.offset) {
+            $out.rest = $out.rest[$box.offset..];
+            $out.col = $out.col + $box.offset;
+        } else {
+            return $out;
+        }
+        $out.count = $out.count + 1;
+    }
+    return $out;
+}
+
+# The leaf a line opens whatever is above it, or "". `t` has no indentation.
+func leafOf(t as string, paragraph as bool) {
+    if (regex.matches('^#{1,6}(?:[ \t]|$)', $t)) {
+        return "heading";
+    }
+    if (openerOf($t).size > 0) {
+        return "fence";
+    }
+    def html as int init htmlType($t);
+    if ($html > 0 and not ($html == 7 and $paragraph)) {
+        return "html";
+    }
+    return "";
+}
+
+# What a line makes of the open paragraph above it, the lines from `first` on:
+# "underline" for a heading, "table" for a table's header, or "".
+func turnOf(texts as list of string, first as int, line as int, t as string) {
+    if (regex.matches('^(?:=+|-+)[ \t]*$', $t) and
+        $first + definitionsIn(strings.join($texts[$first..$line], "\n")).lines < $line) {
+        return "underline";
+    }
+    if (isDelimiter($texts[$line - 1], $t)) {
+        return "table";
+    }
+    return "";
+}
+
+# The container a line opens, of kind "" when it opens none. `free` says that
+# any list item may start here, not only one that can interrupt a paragraph, and
+# `term` that a definition may.
+func boxOf(place as Place, line as int, free as bool, term as bool) {
+    def out as Opened init Opened{
+        box: Box{kind: "", offset: 0, bare: -1},
+        rest: $place.rest,
+        col: $place.col
+    };
+    def ind as int init indentOf($place.rest);
+    def t as string init $place.rest[$ind..];
+    def cut as Cut init quoteCut($place.rest, $place.col);
+    if ($cut.ok) {
+        $out.box.kind = "quote";
+        $out.rest = $cut.rest;
+        $out.col = $cut.col;
+        return $out;
+    }
+    def note as regex.Match init regex.find('^\[\^[^\]\s]+\]:', $t);
+    if ($note.start == 0) {
+        $cut = spaceCut($t[$note.end..], $place.col + $ind + $note.end);
+        $out.box.kind = "note";
+        $out.box.offset = $ind + 4;
+        $out.rest = $cut.rest;
+        $out.col = $cut.col;
+        return $out;
+    }
+    def item as Marker init markerOf($place.rest, $place.col);
+    if ($item.ok and ($free or $item.interrupts)) {
+        $out.box.kind = "item";
+        $out.box.offset = $item.offset;
+        $out.rest = $item.rest;
+        $out.col = $place.col + $item.offset;
+        if ($item.rest == "") {
+            $out.box.bare = $line;
+        }
+        return $out;
+    }
+    if ($term and $ind == 0 and regex.matches('^:(?:[ \t]|$)', $t)) {
+        def after as string init expandLead($t[1..], $place.col + 1);
+        def gap as int init math.min(indentOf($after), 4);
+        $out.box.kind = "desc";
+        $out.box.offset = 1 + math.max($gap, 1);
+        $out.rest = $after[$gap..];
+        $out.col = $place.col + $out.box.offset;
+    }
+    return $out;
+}
+
+# Whether a line that opens nothing goes on with the paragraph above it: past
+# the containers it does not continue too, except out of a definition.
+func isLazy(boxes as list of Box, count as int) {
+    for (def box in $boxes[$count..]) {
+        if ($box.kind == "desc") {
+            return false;
+        }
+    }
+    return true;
+}
+
+# A fence opened on a line, `text` being the line from the fence on.
+func fenceAt(raw as string, rest as string, text as string, line as int, boxes as list of Box) {
+    def out as Fence init openerOf($rest);
+    $out.first = $line;
+    $out.lead = $raw[..len($raw) - len($text)];
+    $out.indent = continued($out.lead);
+    for (def box in $boxes) {
+        $out.quoted = $out.quoted or $box.kind == "quote";
+    }
+    return $out;
+}
+
+# Where the paragraphs that start with `[` hold link reference definitions: the
+# lines are marked and the labels collected.
+func withDefinitions(blocks as Blocks, texts as list of string, bracketed as list of int) {
+    def out as Blocks init $blocks;
+    for (def at in $bracketed) {
+        if ($out.kinds[$at] != "text") {
+            continue;
+        }
+        def stop as int init blockEnd($out, $at);
+        def found as Definitions init definitionsIn(strings.join($texts[$at..$stop], "\n"));
+        for (def k in $at..$stop) {
+            if ($k < $at + $found.lines) {
+                $out.kinds[$k] = "definition";
+                $out.starts[$k] = $k;
+            } else {
+                $out.starts[$k] = $at + $found.lines;
+            }
+        }
+        for (def label in $found.labels) {
+            $out.labels[$label] = true;
+        }
+    }
+    return $out;
+}
+
+/**
+ * What every line of a chapter is, read in one pass.
+ *
+ * Block quotes, list items, definitions and footnotes are followed, so code in
+ * one is code, and a fence ends with the block that holds it.
+ * @param content {string} the chapter's Markdown
+ * @return {Blocks} the lines' kinds and the fences
+ * @throws {Error} kind "limit" for quotes and lists nested over 100 deep
+ */
+export func blocksIn(content as string) as Blocks { # lint-disable: L201
+    def out as Blocks;
+    def lines as list of string init strings.split($content, "\n");
+    # Each line without its containers' prefixes, where it is prose.
+    def texts as list of string;
+    for (def line in $lines) {
+        $out.kinds[] = "";
+        $out.starts[] = -1;
+        $texts[] = "";
+    }
+    # The open containers; the open leaf, "" or the kind of its lines ("table"
+    # for a table's); its first line; an HTML block's type; the open fence.
+    def boxes as list of Box;
+    def leaf as string init "";
+    def first as int init 0;
+    def html as int init 0;
+    def open as Fence init NO_FENCE;
+    def body as list of string;
+    def bracketed as list of int;
+    for (def i in 0..len($lines)) {
+        def raw as string init chomp($lines[$i]);
+        # Most lines are plain prose outside any container.
+        if (len($boxes) == 0 and ($leaf == "" or $leaf == "text") and $raw != "" and
+            not strings.contains(STARTERS, $raw[..1])) {
+            if ($leaf == "") {
+                $leaf = "text";
+                $first = $i;
+            }
+            $out.kinds[$i] = "text";
+            $out.starts[$i] = $first;
+            $texts[$i] = $raw;
+            continue;
+        }
+        def place as Place init continuedBy($boxes, $raw, $i);
+        def inside as bool init $place.count == len($boxes);
+        def blank as bool init isBlank($place.rest);
+        # A leaf that takes the line as it is, or ends with its container.
+        if ($leaf == "fence" and not $inside) {
+            $out.fences[] = ended($open, $body, $i - 1, false);
+            $leaf = "";
+        }
+        if ($leaf == "fence") {
+            $out.kinds[$i] = "fence";
+            $out.starts[$i] = $first;
+            if (strings.contains($raw, $open.mark) and closes($place.rest, $open)) {
+                $out.fences[] = ended($open, $body, $i, true);
+                $leaf = "";
+                continue;
+            }
+            $body[] = contentLine($raw, $place, $open.width);
+            continue;
+        }
+        if (($leaf == "html" and $inside and not ($blank and $html >= 6)) or
+            ($leaf == "code" and $inside and ($blank or indentOf($place.rest) >= 4))) {
+            if (not $blank) {
+                $out.kinds[$i] = $leaf;
+                $out.starts[$i] = $first;
+            }
+            if ($leaf == "html" and endsHtml($html, $place.rest)) {
+                $leaf = "";
+            }
+            continue;
+        }
+        # What the line opens: containers, then at most one leaf, `kind`.
+        def depth as int init $place.count;
+        def paragraph as bool init $leaf == "text";
+        def sibling as string init "";
+        if (not $inside) {
+            $sibling = $boxes[$depth].kind;
+        }
+        def started as bool init false;
+        def kind as string init "";
+        while (not $blank) {
+            def ind as int init indentOf($place.rest);
+            if ($ind >= 4 and not $paragraph) {
+                $kind = "code";
+            }
+            if ($ind >= 4) {
+                break;
+            }
+            def t as string init $place.rest[$ind..];
+            $kind = leafOf($t, $paragraph);
+            if ($kind == "" and $paragraph and $inside) {
+                $kind = turnOf($texts, $first, $i, $t);
+            }
+            if ($kind == "" and isRule($t)) {
+                $kind = "rule";
+            }
+            if ($kind != "") {
+                break;
+            }
+            def opened as Opened init boxOf(
+                $place,
+                $i,
+                not $paragraph or $sibling == "item",
+                ($paragraph and $inside) or $sibling == "desc");
+            if ($opened.box.kind == "") {
+                break;
+            }
+            if ($opened.box.kind == "desc" and $paragraph and $inside) {
+                # The line above is the term, a block of its own.
+                $out.starts[$i - 1] = $i - 1;
+            }
+            $boxes = $boxes[..$depth];
+            $boxes[] = $opened.box;
+            $depth = $depth + 1;
+            if ($depth > MAX_NESTING) {
+                limit("line " + convert.toString($i + 1) + ": block quotes and lists nest over " +
+                    convert.toString(MAX_NESTING) + " deep");
+            }
+            $place.rest = $opened.rest;
+            $place.col = $opened.col;
+            $blank = isBlank($place.rest);
+            $started = true;
+            $paragraph = false;
+            $sibling = "";
+        }
+        if ($blank) {
+            $boxes = $boxes[..$depth];
+            $leaf = "";
+            continue;
+        }
+        $texts[$i] = strings.trimLeftSet($place.rest, " \t");
+        $out.starts[$i] = $i;
+        if ($kind == "") {
+            $out.kinds[$i] = "text";
+            if ($leaf == "table" and $inside and not $started) {
+                continue;
+            }
+            if ($paragraph and isLazy($boxes, $place.count)) {
+                $out.starts[$i] = $first;
+                continue;
+            }
+            $boxes = $boxes[..$depth];
+            $leaf = "text";
+            $first = $i;
+            if (strings.startsWith($texts[$i], "[")) {
+                $bracketed[] = $i;
+            }
+            continue;
+        }
+        $boxes = $boxes[..$depth];
+        if ($kind == "underline") {
+            $first = $first +
+                definitionsIn(strings.join($texts[$first..$i], "\n")).lines;
+            for (def k in $first..$i + 1) {
+                $out.kinds[$k] = "heading";
+                $out.starts[$k] = $first;
+            }
+            $leaf = "";
+            continue;
+        }
+        if ($kind == "table") {
+            $out.kinds[$i] = "text";
+            $out.starts[$i - 1] = $i - 1;
+            $leaf = "table";
+            continue;
+        }
+        $first = $i;
+        $out.kinds[$i] = $kind;
+        $leaf = "";
+        if ($kind == "code") {
+            $leaf = "code";
+        } elseif ($kind == "html") {
+            $html = htmlType($texts[$i]);
+            if (not endsHtml($html, $place.rest)) {
+                $leaf = "html";
+            }
+        } elseif ($kind == "fence") {
+            $leaf = "fence";
+            $body = [];
+            $open = fenceAt($raw, $place.rest, $texts[$i], $i, $boxes);
+        }
+    }
+    if ($leaf == "fence") {
+        $out.fences[] = ended($open, $body, len($lines) - 1, false);
+    }
+    return withDefinitions($out, $texts, $bracketed);
 }
 
 /**
  * Every fenced code block in a chapter, in order.
  *
  * A fence runs to the first line that closes it, so a shorter fence inside a
- * longer one is content, and a fence that is never closed runs to the end of
- * the chapter. Fences are found at the top level of the chapter: one inside a
- * block quote is not seen, and one in a list item only when its indentation is
- * under four columns.
+ * longer one is content. One that is never closed runs to the end of the list
+ * item or block quote it is in, or of the chapter.
  * @param content {string} the chapter's Markdown
  * @return {list of Fence} the fences
  */
 export func fencesIn(content as string) as list of Fence {
-    def out as list of Fence;
-    def lines as list of string init strings.split($content, "\n");
-    def i as int init 0;
-    while ($i < len($lines)) {
-        # A line with neither mark opens nothing; most lines are prose.
-        if (not strings.contains($lines[$i], "`") and not strings.contains($lines[$i], "~")) {
-            $i = $i + 1;
-            continue;
-        }
-        def open as Fence init openerOf($lines[$i]);
-        if ($open.size == 0) {
-            $i = $i + 1;
-            continue;
-        }
-        def j as int init $i + 1;
-        while ($j < len($lines) and not closes($lines[$j], $open)) {
-            $j = $j + 1;
-        }
-        $open.first = $i;
-        $open.closed = $j < len($lines);
-        $open.last = $j;
-        if (not $open.closed) {
-            $open.last = len($lines) - 1;
-        }
-        def body as list of string;
-        def stop as int init $j;
-        if (not $open.closed) {
-            $stop = len($lines);
-        }
-        for (def k in $i + 1..$stop) {
-            $body[] = unindent($lines[$k], $open.width);
-        }
-        if (len($body) > 0) {
-            $open.body = strings.join($body, "\n") + "\n";
-        }
-        $out[] = $open;
-        $i = $open.last + 1;
+    if (not strings.contains($content, "```") and not strings.contains($content, "~~~")) {
+        return [];
     }
-    return $out;
+    return blocksIn($content).fences;
 }
 
 /**
- * Which lines of a chapter belong to fenced code, fences included: the lines a
- * plugin that rewrites prose leaves alone.
+ * Which lines of a chapter are code, a fence's own lines and indented code
+ * included: the lines a plugin that rewrites prose leaves alone.
  * @param content {string} the chapter's Markdown
  * @return {list of bool} one per line of `strings.split(content, "\n")`
  */
 export func fencedLines(content as string) as list of bool {
     def out as list of bool;
-    def lines as list of string init strings.split($content, "\n");
-    for (def i in 0..len($lines)) {
-        $out[] = false;
-    }
-    for (def f in fencesIn($content)) {
-        for (def k in $f.first..$f.last + 1) {
-            $out[$k] = true;
-        }
+    for (def kind in blocksIn($content).kinds) {
+        $out[] = $kind == "fence" or $kind == "code";
     }
     return $out;
+}
+
+# --- code spans -------------------------------------------------------
+
+/**
+ * One inline code span: offsets into the text it was found in.
+ * @field first {int} its first backtick
+ * @field last {int} just past its last backtick
+ * @field size {int} how many backticks open it, and close it
+ */
+export def struct Span {
+    first as int,
+    last as int,
+    size as int
+};
+
+/**
+ * The code spans in one block's text, as CommonMark reads them: a run of
+ * backticks is closed by the next run of the same length, and a backslash in
+ * front of an opening one escapes it.
+ * @param text {string} a paragraph, its lines joined by newlines
+ * @return {list of Span} the spans, in order
+ */
+export func codeSpans(text as string) as list of Span {
+    def out as list of Span;
+    if (not strings.contains($text, "`")) {
+        return $out;
+    }
+    def runs as list of regex.Match init regex.findAll('(\\*)(`+)', $text);
+    def sizes as list of int;
+    for (def run in $runs) {
+        $sizes[] = len($run.groups[1]);
+    }
+    # The run lengths nothing further on closes, so each is looked for once.
+    def unclosed as map of int to bool;
+    def k as int init 0;
+    while ($k < len($runs)) {
+        def size as int init $sizes[$k];
+        def at as int init $runs[$k].end - $size;
+        if (len($runs[$k].groups[0]) % 2 == 1) {
+            $at = $at + 1;
+            $size = $size - 1;
+        }
+        if ($size == 0 or maps.has($unclosed, $size)) {
+            $k = $k + 1;
+            continue;
+        }
+        def j as int init $k + 1;
+        while ($j < len($runs) and $sizes[$j] != $size) {
+            $j = $j + 1;
+        }
+        if ($j == len($runs)) {
+            $unclosed[$size] = true;
+            $k = $k + 1;
+            continue;
+        }
+        $out[] = Span{first: $at, last: $runs[$j].end, size: $size};
+        $k = $j + 1;
+    }
+    return $out;
+}
+
+/**
+ * A chapter's lines with every inline code span overwritten by `~`, which is
+ * no word, bracket or shortcode. A line keeps its length, so an offset into
+ * one is an offset into the chapter's own line.
+ * @param lines {list of string} `strings.split(content, "\n")`
+ * @param blocks {Blocks} what `blocksIn` read from the same content
+ * @return {list of string} the lines
+ */
+export func withoutCodeSpans(lines as list of string, blocks as Blocks) as list of string {
+    def out as list of string;
+    def i as int init 0;
+    while ($i < len($lines)) {
+        def stop as int init blockEnd($blocks, $i);
+        def ticks as bool init false;
+        for (def k in $i..$stop) {
+            $ticks = $ticks or strings.contains($lines[$k], "`");
+        }
+        def kind as string init $blocks.kinds[$i];
+        if (not $ticks or ($kind != "text" and $kind != "heading")) {
+            for (def k in $i..$stop) {
+                $out[] = $lines[$k];
+            }
+            $i = $stop;
+            continue;
+        }
+        def text as string init strings.join($lines[$i..$stop], "\n");
+        def parts as list of string;
+        def at as int init 0;
+        for (def span in codeSpans($text)) {
+            $parts[] = $text[$at..$span.first];
+            $parts[] = blanked($text[$span.first..$span.last]);
+            $at = $span.last;
+        }
+        $parts[] = $text[$at..];
+        for (def line in strings.split(strings.join($parts, ""), "\n")) {
+            $out[] = $line;
+        }
+        $i = $stop;
+    }
+    return $out;
+}
+
+/**
+ * Where the leaf block that starts on a line ends.
+ * @param blocks {Blocks} what `blocksIn` read
+ * @param first {int} the block's first line, or a blank one
+ * @return {int} the line after its last
+ */
+export func blockEnd(blocks as Blocks, first as int) as int {
+    def stop as int init $first + 1;
+    while ($blocks.starts[$first] >= 0 and $stop < len($blocks.starts) and
+        $blocks.starts[$stop] == $blocks.starts[$first]) {
+        $stop = $stop + 1;
+    }
+    return $stop;
+}
+
+/**
+ * Text overwritten by `~`, its line breaks kept.
+ * @param text {string} the text
+ * @return {string} as many characters
+ */
+export func blanked(text as string) as string {
+    return regex.replace('[^\n]', $text, "~");
 }
 
 # --- generated files and names ----------------------------------------
@@ -840,22 +1647,83 @@ export func firstLine(text as string) as string {
     return "";
 }
 
+# How long a program may run, in seconds, and the most a setting may ask for.
+def const PROGRAM_SECONDS as int init 60;
+def const MAX_SECONDS as int init 86400;
+
 /**
- * Run a program with text on stdin, and never throw: a program that cannot
- * start, or that fails, is a `Ran` whose `message` says so.
+ * The `timeoutSec` setting: how long one run of a program may take.
+ * @param req {json.Value} the decoded request
+ * @return {int} seconds, 60 when it is not set or 0
+ * @throws {Error} kind "plugin" for a value that is no whole number from 0 to
+ *   86400
+ */
+export func settingTimeout(req as json.Value) as int {
+    def seconds as int init settingInt($req, "timeoutSec", 0);
+    if ($seconds < 0 or $seconds > MAX_SECONDS) {
+        fail("setting `timeoutSec` must be 0 to " + convert.toString(MAX_SECONDS));
+    }
+    if ($seconds == 0) {
+        return PROGRAM_SECONDS;
+    }
+    return $seconds;
+}
+
+/**
+ * Run a program with text on stdin, for at most 60 seconds: `runWithin` with
+ * its usual deadline.
  * @param argv {list of string} the program and its arguments
  * @param input {string} what goes on its stdin
  * @return {Ran} what happened
+ * @throws {Error} as `runWithin`
  */
 export func runProgram(argv as list of string, input as string) as Ran {
+    return runWithin($argv, $input, PROGRAM_SECONDS);
+}
+
+/**
+ * Run a program with text on stdin. One that cannot start, or that fails, is a
+ * `Ran` whose `message` says so. One still running at the deadline is killed
+ * with every process it started.
+ * @param argv {list of string} the program and its arguments
+ * @param input {string} what goes on its stdin
+ * @param seconds {int} how long it may take
+ * @return {Ran} what happened
+ * @throws {Error} kind "timeout" at the deadline, "cancelled" when the task
+ *   running it is cancelled
+ */
+export func runWithin(argv as list of string, input as string, seconds as int) as Ran {
     def out as Ran init Ran{started: false, exitCode: -1, stdout: "", stderr: "", message: ""};
-    def result as os.Result;
+    def child as os.Process;
     try {
-        $result = os.run($argv, $input);
+        $child = os.spawn(
+            $argv,
+            os.SpawnOptions{input: encoding.encode("utf-8", $input), group: true});
     } catch (e) {
         $out.message = $e.message;
         return $out;
     }
+    def result as os.Result;
+    try {
+        $result = os.waitTimeout($child, $seconds * 1000);
+    } catch (e) {
+        killed($child);
+        if ($e.kind == "timeout") {
+            throw Error{
+                kind: "timeout",
+                message: $argv[0] + " did not finish within " + convert.toString($seconds) + " s",
+                file: "",
+                line: 0,
+                col: 0
+            };
+        }
+        if ($e.kind == "cancelled") {
+            throw $e;
+        }
+        $out.message = $e.message;
+        return $out;
+    }
+    os.release($child);
     $out.started = true;
     $out.exitCode = $result.exitCode;
     $out.stdout = $result.stdout;
@@ -870,6 +1738,19 @@ export func runProgram(argv as list of string, input as string) as Ran {
         }
     }
     return $out;
+}
+
+# killed stops a program and what it started, and lets go of it. A process that
+# left the group can keep the output open, so the wait is bounded too.
+func killed(child as os.Process) {
+    try {
+        os.signal($child, "kill");
+        os.waitTimeout($child, 2000);
+        os.release($child);
+    } catch (e) {
+        # nothing more to do for it; the caller reports why it was stopped
+        return;
+    }
 }
 
 /**

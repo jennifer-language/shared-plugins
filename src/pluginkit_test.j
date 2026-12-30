@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <jennifer@mplx.dev>
-# pragma-jennifer-version: >=0.30.0
+# pragma-jennifer-version: >=0.31.0
 
 /**
  * White-box tests for `pluginkit.j`, run by `jennifer test src/pluginkit_test.j`.
@@ -13,6 +13,8 @@
  * @license LGPL-3.0-only
  */
 use testing;
+use task;
+use time;
 
 # --- fences: openers --------------------------------------------------
 
@@ -152,7 +154,7 @@ func testFencedLinesMarkTheFencesAndTheirContent() {
 
 # --- the contract -----------------------------------------------------
 
-def const GOOD as string init '{"api":1,"kind":"preprocessor","book":{},"chapters":[]}';
+def const GOOD as string init '{"api":1,"kind":"preprocessor","book":{"src":"docs"},"chapters":[]}';
 
 func emptyRequest() {
     request("  ", "preprocessor");
@@ -401,4 +403,193 @@ func testAMissingProgramSaysWhatToDo() {
         "cannot run merman-cli (not found); install merman-cli, or set `program` to where it is");
     testing.assertNotEqual(onPath("sh"), "");
     testing.assertEqual(onPath("pluginkit-no-such-program"), "");
+}
+
+# --- what the request has to hold ---------------------------------------
+
+func refusalOf(text as string) {
+    try {
+        request($text, "preprocessor");
+    } catch (e) {
+        testing.assertEqual($e.kind, "plugin");
+        return $e.message;
+    }
+    return "";
+}
+
+func testAPreprocessorsRequestIsCheckedThrough() {
+    testing.assertEqual(
+        refusalOf(strings.replace(GOOD, '{"src":"docs"}', '{}')),
+        "the request's book.src must be a string, not missing");
+    testing.assertEqual(
+        refusalOf(strings.replace(GOOD, '[]', '{}')),
+        "the request's chapters must be a list, not map");
+    testing.assertEqual(
+        refusalOf(strings.replace(GOOD, '[]', '[{"src":"a.md","content":""},{"src":"b.md"}]')),
+        "the request's chapters.1.content must be a string, not missing");
+}
+
+func titleIsANumber() {
+    bookText(json.decode('{"book":{"title":3}}'), "title");
+}
+
+func authorsAreText() {
+    bookAuthors(json.decode('{"book":{"authors":"Ada"}}'));
+}
+
+func testTheBooksOwnFields() {
+    def req as json.Value init json.decode('{"book":{"title":"T","authors":["Ada","Bo"]}}');
+    testing.assertEqual(bookText($req, "title"), "T");
+    testing.assertEqual(bookText($req, "description"), "");
+    testing.assertEqual(bookAuthors($req), ["Ada", "Bo"]);
+    testing.assertThrows("titleIsANumber", "plugin");
+    testing.assertThrows("authorsAreText", "plugin");
+}
+
+# --- blocks -------------------------------------------------------------
+
+# The kinds of a chapter's lines, a blank one as ".".
+func kindsOf(content as string) {
+    def out as list of string;
+    for (def kind in blocksIn($content).kinds) {
+        if ($kind == "") {
+            $out[] = ".";
+        } else {
+            $out[] = $kind;
+        }
+    }
+    return strings.join($out, " ");
+}
+
+func testEveryLineHasItsKind() {
+    testing.assertEqual(kindsOf("# A\ntext\n\n    code\n***"), "heading text . code rule");
+    testing.assertEqual(kindsOf("Two\nlines\n==="), "heading heading heading");
+    testing.assertEqual(kindsOf("text\n    more"), "text text");
+    testing.assertEqual(kindsOf("<div>\nx\n\ny"), "html html . text");
+    testing.assertEqual(kindsOf("<!-- a\n\nb -->\ny"), "html . html text");
+    testing.assertEqual(kindsOf("<span>\nx\n\n<b>x</b> y"), "html html . text");
+    testing.assertEqual(kindsOf("[a]: b\n'c'\ntext"), "definition definition text");
+    testing.assertEqual(kindsOf("a | b\n--|--\n1 | 2"), "text text text");
+}
+
+func testCodeInAContainerIsCode() {
+    testing.assertEqual(kindsOf("- a\n\n      code\n\n  text"), "text . code . text");
+    testing.assertEqual(
+        kindsOf("1. a\n   - b\n\n     ```\n     x\n     ```"),
+        "text text . fence fence fence");
+    testing.assertEqual(kindsOf("> ```\n> x\ntext"), "fence fence text");
+    testing.assertEqual(kindsOf("- ```\n  x\n\ntext"), "fence fence fence text");
+    testing.assertEqual(kindsOf("term\n: ```\n  x\n  ```"), "text fence fence fence");
+}
+
+func testAFenceKnowsItsContainer() {
+    def nested as list of Fence init fencesIn("- a\n\n  ```js\n    b\n\n  c\n  ```\n");
+    testing.assertEqual(len($nested), 1);
+    testing.assertEqual($nested[0].body, "  b\n\nc\n");
+    testing.assertEqual($nested[0].indent, "  ");
+    testing.assertEqual($nested[0].width, 0);
+    testing.assertTrue($nested[0].closed);
+    def marker as Fence init fencesIn("1. ```\n   x\n   ```\n")[0];
+    testing.assertEqual($marker.lead, "1. ");
+    testing.assertEqual($marker.indent, "   ");
+    testing.assertFalse($marker.quoted);
+    def quoted as Fence init fencesIn("> - ```\n>   x\n>   ```\n")[0];
+    testing.assertTrue($quoted.quoted);
+    testing.assertEqual($quoted.indent, ">   ");
+    testing.assertEqual($quoted.body, "x\n");
+    # The item ends, and the fence with it.
+    def cut as Fence init fencesIn("- ```\n  x\ntext\n")[0];
+    testing.assertFalse($cut.closed);
+    testing.assertEqual($cut.last, 1);
+}
+
+func nestedTooDeep() {
+    blocksIn(strings.replicate(">", 200) + " x");
+}
+
+func testNestingHasALimit() {
+    testing.assertThrows("nestedTooDeep", "limit");
+}
+
+func testLinkDefinitionsAreCollected() {
+    def found as Blocks init blocksIn("[Foo  Bar]: /x\n[b]:\n/y\n\n[c] text\n");
+    testing.assertTrue(maps.has($found.labels, labelKey("foo bar")));
+    testing.assertTrue(maps.has($found.labels, labelKey("B")));
+    testing.assertEqual(len($found.labels), 2);
+}
+
+func testCodeSpansAreCommonMarks() {
+    def got as list of string;
+    def text as string init 'a `b` ``c ` d`` \`e` f` `open';
+    for (def span in codeSpans($text)) {
+        $got[] = $text[$span.first..$span.last];
+    }
+    testing.assertEqual($got, ["`b`", "``c ` d``", "` f`"]);
+}
+
+func testCodeSpansAreBlankedAcrossLines() {
+    def text as string init "a `b\nc` d\n\n`e\n\nf`";
+    testing.assertEqual(
+        withoutCodeSpans(strings.split($text, "\n"), blocksIn($text)),
+        ["a ~~", "~~ d", "", "`e", "", "f`"]);
+}
+
+# --- a program that does not end ---------------------------------------
+
+func testAHangingProgramIsKilledWithItsChildren() {
+    def mark as string init fs.makeTempFile("", "pluginkit", ".pid");
+    def began as time.Time init time.now();
+    try {
+        runWithin(["sh", "-c", "sleep 60 & echo $! > " + $mark + "; wait"], "", 1);
+        throw Error{kind: "missed", message: "a hanging program passed"};
+    } catch (e) {
+        testing.assertEqual($e.kind, "timeout");
+        testing.assertEqual($e.message, "sh did not finish within 1 s");
+    }
+    testing.assertTrue(time.milliseconds(time.sub(time.now(), $began)) < 10000);
+    def pid as string init strings.trim(fs.readString($mark));
+    fs.remove($mark);
+    # A killed child may stay a zombie until init reaps it; it no longer runs.
+    def state as os.Result init os.run(["ps", "-o", "stat=", "-p", $pid]);
+    testing.assertTrue(strings.trim($state.stdout) == "" or
+        strings.startsWith(strings.trim($state.stdout), "Z"));
+}
+
+func testCancellingPassesOutOfARun() {
+    def t as task of string init spawn {
+        try {
+            runWithin(["sleep", "60"], "", 60);
+        } catch (e) {
+            return $e.kind;
+        }
+        return "";
+    };
+    time.sleep(time.fromMilliseconds(300));
+    task.cancel($t);
+    def kind as string init "cancelled";
+    try {
+        $kind = task.wait($t);
+    } catch (e) {
+        testing.assertEqual($e.kind, "cancelled");
+    }
+    testing.assertEqual($kind, "cancelled");
+}
+
+func timeoutOf(value as string) {
+    return settingTimeout(json.decode('{"plugin":{"settings":{"timeoutSec":' + $value + '}}}'));
+}
+
+func negativeTimeout() {
+    timeoutOf("-1");
+}
+
+func hugeTimeout() {
+    timeoutOf("86401");
+}
+
+func testTheTimeoutSetting() {
+    testing.assertEqual(timeoutOf("0"), 60);
+    testing.assertEqual(timeoutOf("5"), 5);
+    testing.assertThrows("negativeTimeout", "plugin");
+    testing.assertThrows("hugeTimeout", "plugin");
 }

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <jennifer@mplx.dev>
-# pragma-jennifer-version: >=0.30.0
+# pragma-jennifer-version: >=0.31.0
 
 /**
  * White-box tests for `pluginwork.j`, run by `jennifer test src/pluginwork_test.j`.
@@ -9,6 +9,7 @@
  * @license LGPL-3.0-only
  */
 use testing;
+use strings;
 use convert;
 
 # A worker: the item's text, after sleeping its `wait` in milliseconds; an item
@@ -73,5 +74,32 @@ func testWorkReportsTheFirstFailureInItemOrder() {
         testing.assertEqual($e.message, "one.md:3: failed");
         testing.assertEqual($e.file, "one.md");
         testing.assertEqual($e.line, 3);
+    }
+}
+
+def struct Odd {
+    code as int
+};
+
+func oddItem(context as json.Value, item as json.Value) {
+    if (json.has($item, "/text")) {
+        throw "just text"; # lint-disable: L104
+    }
+    throw Odd{code: 7}; # lint-disable: L104
+}
+
+# A thrown value with no kind and message is still reported, in its own words.
+func testWorkReportsAThrownValueOfAnyShape() {
+    def ctx as json.Value init json.decode('{}');
+    for (def item in ['{"text":"a"}', '{}']) {
+        def message as string init "";
+        try {
+            work(1, oddItem, $ctx, [json.decode($item)]);
+        } catch (e) {
+            testing.assertEqual($e.kind, "plugin");
+            $message = $e.message;
+        }
+        testing.assertTrue(strings.contains($message, "just text") or
+            strings.contains($message, "7"));
     }
 }

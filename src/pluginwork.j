@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <jennifer@mplx.dev>
-# pragma-jennifer-version: >=0.30.0
+# pragma-jennifer-version: >=0.31.0
 
 /**
  * Bounded concurrent work for plugins: `work` calls a worker for every item, up
@@ -14,6 +14,7 @@
  * @license LGPL-3.0-only
  */
 use os;
+use convert;
 use json;
 use task;
 
@@ -34,15 +35,24 @@ def struct Share {
 };
 
 # Run one item, turning a throw into a value. The error is read as an `Error`
-# where it is one, so a place in the book survives; any other thrown value
-# keeps its kind and message.
+# where it is one, so a place in the book survives; any other struct keeps its
+# kind and message, and a thrown value without them is a "plugin" failure that
+# says what was thrown.
 func attempt(worker as func, context as json.Value, item as json.Value, index as int) {
     def out as Done init Done{index: $index, value: "", kind: "", message: "", file: "", line: 0};
     try {
         $out.value = $worker($context, $item);
     } catch (e) {
-        $out.kind = $e.kind;
-        $out.message = $e.message;
+        try {
+            $out.message = $e.message;
+            $out.kind = $e.kind;
+        } catch (other) {
+            $out.kind = "plugin";
+            $out.message = convert.toString($e);
+        }
+        if ($out.kind == "") {
+            $out.kind = "plugin";
+        }
         try {
             def err as Error init $e;
             $out.file = $err.file;
@@ -100,10 +110,8 @@ export func work(
         $shares[] = Share{indexes: [], items: []};
     }
     for (def i in 0..$count) {
-        def s as Share init $shares[$i % $n];
-        $s.indexes[] = $i;
-        $s.items[] = $items[$i];
-        $shares[$i % $n] = $s;
+        $shares[$i % $n].indexes[] = $i;
+        $shares[$i % $n].items[] = $items[$i];
         $values[] = "";
     }
     def tasks as list of task of list of Done;

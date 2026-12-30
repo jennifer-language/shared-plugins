@@ -29,7 +29,7 @@ export func reply(request as string) as string {
 }
 ```
 
-It needs Jennifer 0.30.0 or newer. It declares `exec` for the three modules
+It needs Jennifer 0.31.0 or newer. It declares `exec` for the three modules
 that start a program (`lastmod.j` runs git, `katex.j` katex, `mermaid.j` a
 Mermaid renderer); everything else loads on `jennifer-tiny`.
 
@@ -38,7 +38,7 @@ Mermaid renderer); everything else loads on `jennifer-tiny`.
 | Module | What it is |
 | - | - |
 | `plugins.j` | the entry module: `PREPROCESSORS`, the names below, and `SUPPORT`, the modules that are not |
-| `pluginkit.j` | the contract: reading and checking a request, the features, replies, settings, errors with a `chapter:line`, CommonMark fences, links into `_generated`, content-hash names, running a program, and `run`, the launcher's stdin-to-stdout loop |
+| `pluginkit.j` | the contract: reading and checking a request, the features, replies, settings, errors with a `chapter:line`, what each line of a chapter is (`blocksIn`), its fences and code spans, links into `_generated`, content-hash names, running a program, and `run`, the launcher's stdin-to-stdout loop |
 | `pluginwork.j` | bounded concurrent work: `work(jobs, worker, context, items)` |
 | `include.j` | preprocessor: pulls a file, or a range of its lines, into a chapter |
 | `macros.j` | preprocessor: replaces `{{ version }}` and the other values the book sets |
@@ -66,7 +66,7 @@ they are about books, and Cantrip refuses them.
 ## Development
 
 ```sh
-tools/check.sh                        # the gate CI runs: fmt, lint, docblocks, tests
+tools/check.sh                        # the gate CI runs: fmt, lint, docblocks, version pragmas, tests
 jennifer test src/emoji_test.j        # one suite
 ```
 
