@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <jennifer@mplx.dev>
-# pragma-jennifer-version: >=0.30.0
+# pragma-jennifer-version: >=0.31.0
 
 /**
  * The first use of a glossary term on a page, linked to its definition.
@@ -15,9 +15,9 @@
  * mention is a page of blue text, and the second link is never the one a reader
  * follows.
  *
- * What is never touched: the glossary chapter itself, headings, fenced code,
- * inline code, and anything already inside a link. A term inside a code span is
- * usually the thing rather than the word for the thing.
+ * What is never touched: the glossary chapter itself, headings, code, HTML
+ * blocks, bare URLs, link definitions, and anything already inside a link. A term
+ * inside a code span is usually the thing rather than the word for the thing.
  * @module glossary
  * @author mplx <jennifer@mplx.dev>
  * @license LGPL-3.0-only
@@ -30,7 +30,12 @@ use strings;
 use convert;
 use lists;
 use maps;
+use regex;
+import "markdown.j" as markdown;
+import "doctree.j" as doctree;
 import "./pluginkit.j" as kit;
+
+def const SETTINGS as list of string init ["chapter", "depth", "terms"];
 
 # The characters a slug keeps, and the rule around them: this mirrors Grimoire's
 # own `util.slugify`, because the anchor has to be the one Grimoire wrote into
@@ -76,48 +81,53 @@ export func slugify(text as string) as string {
     return strings.join($out, "");
 }
 
-# The heading text of one line, or "" when the line is not a heading of the
-# wanted depth. Trailing hashes are the closed ATX form and are not part of the
-# text.
-func headingAt(line as string, depth as int) {
-    def marker as string init strings.replicate("#", $depth) + " ";
-    if (not strings.startsWith($line, $marker)) {
-        return "";
-    }
-    def text as string init strings.trim($line[len($marker)..len($line)]);
-    while (strings.endsWith($text, "#")) {
-        $text = strings.trim($text[..len($text) - 1]);
-    }
-    return $text;
-}
-
 /**
  * The terms a glossary chapter defines: its headings at one depth.
  *
- * Fenced code is skipped, so a `#` inside a shell example is not a definition.
+ * The chapter is read by the parser Grimoire renders it with, and the anchors
+ * are given out the way Grimoire does: `{#name}` names one, any other heading
+ * takes its slug, with `-1`, `-2` ... until it is free on the page. So a term is
+ * the heading's text without its markup, and code is not a definition.
  * @param content {string} the glossary chapter, as Markdown
  * @param depth {int} the heading level the definitions sit at
  * @return {list of Term} the terms, in the order the chapter defines them
  */
 export func termsIn(content as string, depth as int) as list of Term {
+    def headings as list of doctree.Node;
+    # The anchors taken: first the ones headings name, wherever they stand.
+    def used as map of string to bool;
+    for (def node in doctree.children(markdown.parse($content))) {
+        if (doctree.typeOf($node) == "heading") {
+            $headings[] = $node;
+            if (nameOf($node) != "") {
+                $used[slugify(nameOf($node))] = true;
+            }
+        }
+    }
     def out as list of Term;
-    def fenced as bool init false;
-    for (def line in strings.split($content, "\n")) {
-        def trimmed as string init strings.trim($line);
-        if (strings.startsWith($trimmed, "```") or strings.startsWith($trimmed, "~~~")) {
-            $fenced = not $fenced;
-            continue;
+    for (def node in $headings) {
+        def text as string init strings.trim(regex.replace('\s+', doctree.text($node), " "));
+        def anchor as string init slugify(nameOf($node));
+        if (nameOf($node) == "") {
+            def base as string init slugify($text);
+            $anchor = $base;
+            def n as int init 1;
+            while (maps.has($used, $anchor)) {
+                $anchor = $base + "-" + convert.toString($n);
+                $n = $n + 1;
+            }
+            $used[$anchor] = true;
         }
-        if ($fenced) {
-            continue;
+        if (doctree.level($node) == $depth and $text != "") {
+            $out[] = Term{word: $text, anchor: $anchor};
         }
-        def text as string init headingAt($line, $depth);
-        if ($text == "") {
-            continue;
-        }
-        $out[] = Term{word: $text, anchor: slugify($text)};
     }
     return $out;
+}
+
+# The anchor a heading names for itself, or "".
+func nameOf(heading as doctree.Node) {
+    return strings.trim(doctree.attr($heading, "id"));
 }
 
 /**
@@ -129,7 +139,8 @@ export func termsIn(content as string, depth as int) as list of Term {
  * @param file {string} the path to the TOML file
  * @param defined {list of Term} the terms the chapter defines
  * @return {list of Term} the aliases, with the anchors they resolve to
- * @throws {Error} kind "plugin" when the file is missing or names an unknown term
+ * @throws {Error} kind "plugin" when the file is missing, `terms` in it is not a
+ *   table of strings, or an alias names an unknown term
  */
 export func aliasesIn(file as string, defined as list of Term) as list of Term {
     def out as list of Term;
@@ -144,13 +155,18 @@ export func aliasesIn(file as string, defined as list of Term) as list of Term {
     if (not toml.has($doc, "/terms")) {
         return $out;
     }
+    if (toml.typeOf($doc, "/terms") != "map") {
+        kit.fail($file + ": `terms` must be a table");
+    }
     # Sorted rather than taken in the order the file lists them: two terms of the
     # same length are matched in the order they arrive here, and a build says the
     # same thing twice only if that order is decided rather than inherited.
     for (def alias in lists.sort(toml.keys($doc, "/terms"))) {
-        def wanted as string init strings.lower(toml.asString(
-            $doc,
-            "/terms/" + strings.replace($alias, "/", "~1")));
+        def at as string init "/terms/" + kit.pointerKey($alias);
+        if (toml.typeOf($doc, $at) != "string") {
+            kit.fail($file + ": the term of \"" + $alias + "\" must be a string");
+        }
+        def wanted as string init strings.lower(toml.asString($doc, $at));
         if ($wanted == "") {
             $wanted = strings.lower($alias);
         }
@@ -188,45 +204,145 @@ export func ordered(chapter as list of Term, extra as list of Term) as list of T
 
 # --- finding a term in prose ---------------------------------------
 
-# The regions of a line a term must not be found in, blanked out to keep every
-# position where it was: inline code, an existing link or image, a reference
-# definition, and a raw HTML tag or autolink. The result is the same length as
-# the line, so an index into it is an index into the line.
-func masked(line as string) {
+# What a term is not looked for in, beside code and links: an HTML link with its
+# text, a comment, a tag or autolink, and a bare URL.
+def const ASIDE as string init '(?is)<a[\s>].*?</a\s*>|<!--.*?-->|<[a-z/!?][^>]*>' +
+    '|[a-z][a-z0-9+.-]*://\S*';
+
+# The longest link label, as CommonMark has it.
+def const MAX_LABEL as int init 1000;
+
+# A stretch of a text, from `first` up to `last`.
+def struct Stretch {
+    first as int,
+    last as int
+};
+
+# The regions of a block's text a term must not be found in, overwritten to keep
+# every position where it was: an existing link or image, and what ASIDE names.
+# `bare` is the text with its code spans overwritten already, `labels` the ones
+# the chapter defines links for. The result is as long as the text, so an index
+# into it is an index into the text.
+func masked(text as string, bare as string, labels as map of string to bool) {
     def out as list of string;
-    def chars as list of string init strings.chars($line);
+    def at as int init 0;
+    if (strings.contains($bare, "[")) {
+        for (def link in linksIn($text, $bare, $labels)) {
+            $out[] = $bare[$at..$link.first];
+            $out[] = kit.blanked($bare[$link.first..$link.last]);
+            $at = $link.last;
+        }
+    }
+    $out[] = $bare[$at..];
+    def linkless as string init strings.join($out, "");
+    if (not strings.contains($linkless, "<") and not strings.contains($linkless, "://")) {
+        return $linkless;
+    }
+    $out = [];
+    $at = 0;
+    for (def m in regex.findAll(ASIDE, $linkless)) {
+        $out[] = $linkless[$at..$m.start];
+        $out[] = kit.blanked($m.text);
+        $at = $m.end;
+    }
+    $out[] = $linkless[$at..];
+    return strings.join($out, "");
+}
+
+# Where each `(` of a text is closed: the index of its `)`, or -1.
+func closersIn(chars as list of string) {
+    def out as list of int;
+    # For an open "(", the open one around it; `top` is the innermost.
+    def outer as map of int to int;
+    def top as int init -1;
+    for (def i in 0..len($chars)) {
+        $out[] = -1;
+        if ($chars[$i] == "(") {
+            $outer[$i] = $top;
+            $top = $i;
+        } elseif ($chars[$i] == ")" and $top >= 0) {
+            $out[$top] = $i;
+            $top = $outer[$top];
+        }
+    }
+    return $out;
+}
+
+# The outermost links and images of a text, in order: `[text](target)`,
+# `[text][label]`, `[label][]` and `[label]` with the label defined, and
+# footnote references.
+func linksIn(text as string, bare as string, labels as map of string to bool) {
+    def out as list of Stretch;
+    def chars as list of string init strings.chars($bare);
+    def closers as list of int init closersIn($chars);
+    # For an open "[", the open one around it; `top` is the innermost.
+    def outer as map of int to int;
+    def top as int init -1;
     def i as int init 0;
     while ($i < len($chars)) {
         def ch as string init $chars[$i];
-        def closer as string init "";
-        if ($ch == "`") {
-            $closer = "`";
-        } elseif ($ch == "[") {
-            $closer = ")";
-        } elseif ($ch == "<") {
-            $closer = ">";
+        if ($ch == "\\") {
+            $i = $i + 2;
+            continue;
         }
-        if ($closer == "") {
-            $out[] = $ch;
+        if ($ch == "[") {
+            $outer[$i] = $top;
+            $top = $i;
+        }
+        if ($ch != "]" or $top < 0) {
             $i = $i + 1;
             continue;
         }
-        def stop as int init $i + 1;
-        while ($stop < len($chars) and $chars[$stop] != $closer) {
-            $stop = $stop + 1;
-        }
-        if ($stop >= len($chars)) {
-            # No closer on this line: it is prose after all, not a span.
-            $out[] = $ch;
+        def first as int init $top;
+        $top = $outer[$top];
+        def last as int init linkEnd(
+            $text,
+            $chars,
+            $closers,
+            Stretch{first: $first, last: $i},
+            $labels);
+        if ($last < 0) {
             $i = $i + 1;
             continue;
         }
-        for (def k in $i..$stop + 1) {
-            $out[] = "~";
+        while (len($out) > 0 and $out[len($out) - 1].first > $first) {
+            $out = $out[..len($out) - 1];
         }
-        $i = $stop + 1;
+        $out[] = Stretch{first: $first, last: $last};
+        $i = $last;
     }
-    return strings.join($out, "");
+    return $out;
+}
+
+# Just past the link whose text stands in the brackets `at`, or -1 when they are
+# only brackets.
+func linkEnd(
+    text as string,
+    chars as list of string,
+    closers as list of int,
+    at as Stretch,
+    labels as map of string to bool) {
+    def next as int init $at.last + 1;
+    if ($next < len($chars) and $chars[$next] == "(" and $closers[$next] >= 0) {
+        return $closers[$next] + 1;
+    }
+    if ($next < len($chars) and $chars[$next] == "[") {
+        def stop as int init strings.indexOf($text, "]", $next);
+        if ($stop > $next + 1 and maps.has($labels, kit.labelKey($text[$next + 1..$stop]))) {
+            return $stop + 1;
+        }
+        if ($stop == $next + 1) {
+            $next = $stop + 1;
+        }
+    }
+    if ($at.last - $at.first > MAX_LABEL) {
+        return -1;
+    }
+    def label as string init $text[$at.first + 1..$at.last];
+    if (strings.startsWith($label, "^") or maps.has($labels, kit.labelKey($label))) {
+        return $next;
+    }
+    return -1;
 }
 
 # Whether the character at an index is one a word is made of. Out of range is
@@ -243,30 +359,29 @@ func wordAt(text as string, i as int) {
  *
  * The search is case-insensitive and runs over the masked line, so a term inside
  * code or inside a link is not found. What is returned is an index into the line
- * itself.
+ * itself. The line is read on its own: `link` knows the lines around one.
  * @param line {string} the line, as written
  * @param word {string} the term to look for
  * @return {int} the index of the first whole-word occurrence, or -1
  */
 export func wordIndex(line as string, word as string) as int {
-    def hay as string init strings.lower(masked($line));
-    def needle as string init strings.lower($word);
+    def bare as list of string init kit.withoutCodeSpans(
+        [$line],
+        kit.Blocks{kinds: ["text"], starts: [0], fences: [], labels: {}});
+    return wordIn(strings.lower(masked($line, $bare[0], {})), strings.lower($word));
+}
+
+# Where a word occurs in a masked line, both in lower case, or -1.
+func wordIn(hay as string, needle as string) {
     if ($needle == "") {
         return -1;
     }
-    def from as int init 0;
-    while ($from <= len($hay) - len($needle)) {
-        def rest as string init $hay[$from..len($hay)];
-        def at as int init strings.indexOf($rest, $needle);
-        if ($at < 0) {
-            return -1;
+    def at as int init strings.indexOf($hay, $needle);
+    while ($at >= 0) {
+        if (not wordAt($hay, $at - 1) and not wordAt($hay, $at + len($needle))) {
+            return $at;
         }
-        def start as int init $from + $at;
-        def stop as int init $start + len($needle);
-        if (not wordAt($hay, $start - 1) and not wordAt($hay, $stop)) {
-            return $start;
-        }
-        $from = $start + 1;
+        $at = strings.indexOf($hay, $needle, $at + 1);
     }
     return -1;
 }
@@ -310,11 +425,32 @@ export func linkTo(src as string, chapter as string) as string {
     return strings.join($out, "/");
 }
 
-# A line that prose cannot be found in: a heading (a link there would change the
-# anchor Grimoire writes), or a table of contents entry the author wrote by hand.
-func skippable(line as string) {
-    def trimmed as string init strings.trim($line);
-    return strings.startsWith($trimmed, "#");
+# Each line of a chapter as terms are looked for in it: masked and in lower case,
+# or "" for one that is not prose. A link in a heading would change the anchor
+# Grimoire writes, and one in HTML would show as written.
+func searchable(lines as list of string, blocks as kit.Blocks) {
+    def out as list of string;
+    def bare as list of string init kit.withoutCodeSpans($lines, $blocks);
+    def i as int init 0;
+    while ($i < len($lines)) {
+        def stop as int init kit.blockEnd($blocks, $i);
+        if ($blocks.kinds[$i] != "text") {
+            for (def k in $i..$stop) {
+                $out[] = "";
+            }
+            $i = $stop;
+            continue;
+        }
+        def prose as string init masked(
+            strings.join($lines[$i..$stop], "\n"),
+            strings.join($bare[$i..$stop], "\n"),
+            $blocks.labels);
+        for (def line in strings.split(strings.lower($prose), "\n")) {
+            $out[] = $line;
+        }
+        $i = $stop;
+    }
+    return $out;
 }
 
 /**
@@ -329,27 +465,36 @@ func skippable(line as string) {
  * @return {string} the chapter, with the links in it
  */
 export func link(content as string, terms as list of Term, target as string) as string {
-    def lines as list of string init strings.split($content, "\n");
-    def linked as map of string to int;
-    # Linking a term adds no line and no fence, so this holds for every term.
-    def fenced as list of bool init kit.fencedLines($content);
+    # Most chapters use few of the terms, and many none.
+    def lowered as string init strings.lower($content);
+    def present as list of Term;
     for (def term in $terms) {
+        if ($term.word != "" and strings.contains($lowered, strings.lower($term.word))) {
+            $present[] = $term;
+        }
+    }
+    if (len($present) == 0) {
+        return $content;
+    }
+    def lines as list of string init strings.split($content, "\n");
+    def prose as list of string init searchable($lines, kit.blocksIn($content));
+    def linked as map of string to int;
+    for (def term in $present) {
         if (maps.has($linked, $term.anchor)) {
             continue;
         }
+        def needle as string init strings.lower($term.word);
         for (def i in 0..len($lines)) {
-            def line as string init $lines[$i];
-            if ($fenced[$i] or $line == "" or skippable($line)) {
-                continue;
-            }
-            def at as int init wordIndex($line, $term.word);
+            def at as int init wordIn($prose[$i], $needle);
             if ($at < 0) {
                 continue;
             }
+            def line as string init $lines[$i];
             def stop as int init $at + len($term.word);
-            $lines[$i] = $line[..$at] + "[" +
-                $line[$at..$stop] + "](" + $target + "#" + $term.anchor + ")" +
-                $line[$stop..len($line)];
+            def written as string init "[" + $line[$at..$stop] + "](" + $target + "#" +
+                $term.anchor + ")";
+            $lines[$i] = $line[..$at] + $written + $line[$stop..];
+            $prose[$i] = $prose[$i][..$at] + kit.blanked($written) + $prose[$i][$stop..];
             $linked[$term.anchor] = 1;
             break;
         }
@@ -385,8 +530,12 @@ func chapterOf(req as json.Value) {
 
 # The reply: every chapter the terms reached, and nothing else.
 func replyFor(req as json.Value) {
+    kit.checkSettings($req, SETTINGS);
     def chapter as string init chapterOf($req);
     def depth as int init kit.settingInt($req, "depth", 2);
+    if ($depth < 1 or $depth > 6) {
+        kit.fail("setting `depth` must be 1 to 6");
+    }
     def source as string init "";
     for (def i in 0..json.length($req, "/chapters")) {
         def at as string init "/chapters/" + convert.toString($i);

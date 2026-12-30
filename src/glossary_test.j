@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <jennifer@mplx.dev>
-# pragma-jennifer-version: >=0.30.0
+# pragma-jennifer-version: >=0.31.0
 
 /**
  * White-box tests for `glossary.j`, run by `jennifer test glossary_test.j`.
@@ -189,4 +189,91 @@ func testRunRefusesARequestItCannotAnswer() {
     testing.assertEqual(run(strings.replace($req, '"api":1', '"api":2')), 1);
     testing.assertEqual(run(strings.replace($req, '"preprocessor"', '"renderer"')), 1);
     testing.assertEqual(run(""), 1);
+}
+
+func linked(content as string) {
+    return link($content, [Term{word: "Outline", anchor: "outline"}], "g.md");
+}
+
+func testWhatIsNotProseIsLeftAlone() {
+    for (def content in [
+        "An\noutline\n=======\n",
+        "- item\n\n  ```\n  outline\n  ```\n",
+        "Text.\n\n    outline\n",
+        "<div>\noutline\n</div>\n",
+        "[outline]: http://example.com/ 'outline'\n",
+        "See http://example.com/outline and <http://example.com/outline>.\n",
+        "See [the outline][x] and [the\noutline](a.md).\n\n[x]: a.md\n",
+        "See [outline] and [outline][].\n\n[outline]: a.md\n",
+        "A `span over\nthe outline` here.\n",
+        "An <a href='x'>outline</a> and <!-- outline --> here.\n",
+        "![an [outline] here](x.png)\n"
+    ]) {
+        testing.assertEqual(linked($content), $content);
+    }
+}
+
+# Brackets that link nothing are prose, and so is what follows a link.
+func testProseBesideALinkIsLinked() {
+    testing.assertEqual(linked("[the outline]\n"), "[the [outline](g.md#outline)]\n");
+    testing.assertEqual(
+        linked("[an outline](a.md), the Outline\n"),
+        "[an outline](a.md), the [Outline](g.md#outline)\n");
+    testing.assertEqual(linked("\\` the outline `\n"), "\\` the [outline](g.md#outline) `\n");
+}
+
+func testTheAnchorsAreGrimoires() {
+    def found as list of Term init termsIn(
+        "## Outline\n\n### Outline\n\n## Outline\n\n" + '## The *big* one {#big}' +
+            "\n\nSetext\n---\n",
+        2);
+    def got as list of string;
+    for (def term in $found) {
+        $got[] = $term.word + " " + $term.anchor;
+    }
+    testing.assertEqual(
+        $got,
+        ["Outline outline", "Outline outline-2", "The big one big", "Setext setext"]);
+}
+
+func withSettings(settings as string) {
+    replyFor(json.decode(requestFor(chapter("glossary.md", glossaryChapter()), $settings)));
+}
+
+func aDepthOfNothing() {
+    withSettings('{"depth":0}');
+}
+
+func aDepthTooDeep() {
+    withSettings('{"depth":7}');
+}
+
+func anUnknownSetting() {
+    withSettings('{"level":2}');
+}
+
+func testABadSettingIsRefused() {
+    testing.assertThrows("aDepthOfNothing", "plugin");
+    testing.assertThrows("aDepthTooDeep", "plugin");
+    testing.assertThrows("anUnknownSetting", "plugin");
+}
+
+# What a terms file is refused with.
+func aliasRefusal(text as string) {
+    def file as string init fs.makeTempFile(os.tempDir(), "terms-");
+    fs.writeString($file, $text);
+    defer fs.remove($file);
+    try {
+        aliasesIn($file, termsIn(glossaryChapter(), 2));
+    } catch (e) {
+        testing.assertEqual($e.kind, "plugin");
+        return $e.message;
+    }
+    return "";
+}
+
+func testAMalformedTermsFileIsRefused() {
+    testing.assertContains(aliasRefusal("terms = 3\n"), "`terms` must be a table");
+    testing.assertContains(aliasRefusal("[terms]\nfoo = 3\n"), "\"foo\" must be a string");
+    testing.assertEqual(aliasRefusal("[terms]\n\"a~b/c\" = \"Outline\"\n"), "");
 }

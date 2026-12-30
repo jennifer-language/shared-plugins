@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 /**
  * White-box tests for `katex.j`, run by `jennifer test src/katex_test.j` from
@@ -463,6 +463,19 @@ func testAnUntrustedCommandIsRefused() {
     testing.assertTrue($threw);
 }
 
+func testARunPastTheDeadlineNamesTheFence() {
+    def threw as bool init false;
+    try {
+        replyTo(fakeSettings(',"timeoutSec":1'), one("a.md", "$`HANG`$\n"));
+    } catch (e) {
+        $threw = true;
+        testing.assertEqual($e.kind, "timeout");
+        testing.assertContains($e.message, "a.md:1: ");
+        testing.assertContains($e.message, "did not finish within 1 s; `timeoutSec` allows more");
+    }
+    testing.assertTrue($threw);
+}
+
 func testNoMathMlIsAnError() {
     def threw as bool init false;
     try {
@@ -582,4 +595,28 @@ func testRealKatexRefusesBadTex() {
         testing.assertContains($e.message, "--trust");
     }
     testing.assertTrue($threw);
+}
+
+# A line break in the markup would end the HTML block, or the list item.
+func testLineBreaksAreEncoded() {
+    testing.assertEqual(encoded("<math>a\n\nb\r</math>"), "<math>a&#10;&#10;b&#13;</math>");
+}
+
+# A list item's own lines are its content, however far in it stands.
+func testAFormulaInANestedItemIsFound() {
+    def content as string init "1. one\n\n    - two $`x`$\n\n      ```math\n      y\n      ```\n";
+    def out as string init chapterIn(replyTo(fakeSettings(""), one("a.md", $content)), "a.md");
+    testing.assertFalse(strings.contains($out, "$`"));
+    testing.assertContains($out, "\n      <math");
+    testing.assertFalse(strings.contains($out, "```"));
+}
+
+func testAFenceOnTheItemsLineStaysInTheItem() {
+    def content as string init "- ```math\n  y\n  ```\n";
+    def out as string init chapterIn(replyTo(fakeSettings(""), one("a.md", $content)), "a.md");
+    testing.assertTrue(strings.startsWith($out, "- <math"));
+}
+
+func testAFenceInAQuoteStaysCode() {
+    testing.assertEqual(len(displaysIn("a.md", "> ```math\n> y\n> ```\n")), 0);
 }

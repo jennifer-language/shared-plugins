@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <jennifer@mplx.dev>
-# pragma-jennifer-version: >=0.30.0
+# pragma-jennifer-version: >=0.31.0
 # pragma-jennifer-capability: exec
 
 /**
@@ -14,9 +14,12 @@
  * from one would claim the whole book changed today - which is worse than saying
  * nothing, because a reader has no way to tell the difference.
  *
- * A book with no git, and a chapter with no commit behind it, both get nothing
- * added. Neither is an error: a tarball is a perfectly good way to build a book,
- * and a chapter written this morning is simply not in history yet.
+ * A book that is not in a git checkout, and a chapter with no commit behind it,
+ * both get nothing added. Neither is an error: a tarball is a perfectly good way
+ * to build a book, and a chapter written this morning is simply not in history
+ * yet. A checkout git cannot answer for is one: git missing or refusing the
+ * repository, and a shallow clone, where git gives the newest commit's date to
+ * every file.
  * @module lastmod
  * @author mplx <jennifer@mplx.dev>
  * @license LGPL-3.0-only
@@ -24,6 +27,8 @@
 use json;
 use strings;
 use convert;
+use fs;
+use path;
 import "./pluginkit.j" as kit;
 
 # strftime, because that is what git's `--date=format:` takes and what Jennifer's
@@ -32,19 +37,56 @@ import "./pluginkit.j" as kit;
 def const DEFAULT_FORMAT as string init "%Y-%m-%d";
 def const DEFAULT_LABEL as string init "Last updated";
 
-# Whether this is a checkout at all. A tarball is a perfectly good way to build a
-# book; it just has no history to date it by.
+def const SETTINGS as list of string init ["format", "label"];
+
+# Whether a directory lies in a git checkout: it, or one above it, has a `.git`.
+# Looked up in the filesystem, so that git failing is not taken for an answer.
 func isCheckout(dir as string) {
-    def result as kit.Ran init kit.runProgram(
-        [
-            "git",
-            "-C",
-            $dir,
-            "rev-parse",
-            "--is-inside-work-tree"
-        ],
-        "");
-    return $result.exitCode == 0 and strings.trim($result.stdout) == "true";
+    def at as string init fs.realpath($dir);
+    while (not fs.exists(path.join($at, ".git"))) {
+        if (path.dir($at) == $at) {
+            return false;
+        }
+        $at = path.dir($at);
+    }
+    return true;
+}
+
+# What git answers in a directory. Paths are taken as written, not as patterns.
+func git(dir as string, args as list of string) {
+    def argv as list of string init ["git", "--literal-pathspecs", "-C", $dir];
+    for (def arg in $args) {
+        $argv[] = $arg;
+    }
+    def ran as kit.Ran init kit.runProgram($argv, "");
+    if (not $ran.started) {
+        kit.fail("cannot run git (" + $ran.message + "); install git, or build without lastmod");
+    }
+    return $ran;
+}
+
+# Refuse with git's own message.
+func refused(ran as kit.Ran) {
+    kit.fail("git cannot date the chapters: " + $ran.message);
+}
+
+# Whether a checkout has any commit to date a chapter by, refusing one git
+# cannot read and a shallow one.
+func hasHistory(dir as string) {
+    def shallow as kit.Ran init git($dir, ["rev-parse", "--is-shallow-repository"]);
+    if ($shallow.exitCode != 0) {
+        refused($shallow);
+    }
+    if (strings.trim($shallow.stdout) == "true") {
+        kit.fail("the checkout is shallow, so git cannot date a chapter; fetch the full history " +
+            "(`fetch-depth: 0`, or `git fetch --unshallow`)");
+    }
+    # With -q a repository without a commit is exit status 1, a failure 128.
+    def head as kit.Ran init git($dir, ["rev-parse", "-q", "--verify", "HEAD"]);
+    if ($head.exitCode > 1) {
+        refused($head);
+    }
+    return $head.exitCode == 0;
 }
 
 /**
@@ -52,28 +94,19 @@ func isCheckout(dir as string) {
  *
  * git does the formatting: `--date=format:` takes the same strftime layout the
  * configuration does, which keeps one idea of what a date looks like rather than
- * two. An untracked file, or a repository with no commits, gives "".
+ * two. An untracked file gives "".
  * @param dir {string} the directory to ask git in
  * @param file {string} the file, relative to that directory
  * @param format {string} a strftime layout
  * @return {string} the date, or "" when git has nothing to say about the file
+ * @throws {Error} kind "plugin" when git cannot be run, or fails
  */
 export func dateOf(dir as string, file as string, format as string) as string {
-    def result as kit.Ran init kit.runProgram(
-        [
-            "git",
-            "-C",
-            $dir,
-            "log",
-            "-1",
-            "--date=format:" + $format,
-            "--format=%ad",
-            "--",
-            $file
-        ],
-        "");
+    def result as kit.Ran init git(
+        $dir,
+        ["log", "-1", "--date=format:" + $format, "--format=%ad", "--", $file]);
     if ($result.exitCode != 0) {
-        return "";
+        refused($result);
     }
     return strings.trim($result.stdout);
 }
@@ -117,11 +150,14 @@ func labelOf(req as json.Value) {
  * the same thing every time.
  * @param req {json.Value} the decoded request
  * @return {string} the JSON reply
+ * @throws {Error} kind "plugin" for a bad setting, a git that cannot be run or
+ *   fails, and a shallow checkout
  */
 export func replyFor(req as json.Value) as string {
+    kit.checkSettings($req, SETTINGS);
     def root as string init json.asString($req, "/book/src");
     def replies as list of string;
-    if (isCheckout($root)) {
+    if (isCheckout($root) and hasHistory($root)) {
         def format as string init formatOf($req);
         def label as string init labelOf($req);
         for (def i in 0..json.length($req, "/chapters")) {

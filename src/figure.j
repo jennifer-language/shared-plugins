@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <jennifer@mplx.dev>
-# pragma-jennifer-version: >=0.30.0
+# pragma-jennifer-version: >=0.31.0
 
 /**
  * Captions for the pictures a book already has.
@@ -30,6 +30,8 @@ use regex;
 
 import "html.j" as html;
 import "./pluginkit.j" as kit;
+
+def const SETTINGS as list of string init ["caption", "html"];
 
 # An image, alone on its line: `![alt](dest)`, with an optional title inside the
 # parentheses. A line with anything else on it is prose about a picture.
@@ -63,8 +65,9 @@ export func pictureOf(alt as string, dest as string) as Picture {
         if (not strings.endsWith($rest, $quote)) {
             continue;
         }
+        # The closing quote alone, as in `x "`, opens no title.
         def at as int init strings.indexOf($rest, " " + $quote);
-        if ($at < 0) {
+        if ($at < 0 or $at + 2 == len($rest)) {
             continue;
         }
         $title = $rest[$at + 2..len($rest) - 1];
@@ -99,26 +102,47 @@ export func captionOf(picture as Picture, source as string) as string {
     return "";
 }
 
-# The picture and its caption, as Markdown: the form that reaches the site, the
-# EPUB and the printable book alike.
-func asMarkdown(picture as Picture, caption as string) {
-    def image as string init "![" + $picture.alt + "](" + $picture.src + ")";
-    return $image + "\n\n*" + $caption + "*";
+# A caption inside `*...*`: what would end or open emphasis is escaped, and an
+# escape the author wrote stays one.
+func escaped(caption as string) {
+    def out as list of string;
+    def at as int init 0;
+    for (def m in regex.findAll('\\[!-/:-@\[-`{-~]|[*_\\]', $caption)) {
+        $out[] = $caption[$at..$m.start];
+        if (len($m.text) == 1) {
+            $out[] = "\\";
+        }
+        $out[] = $m.text;
+        $at = $m.end;
+    }
+    $out[] = $caption[$at..];
+    return strings.join($out, "");
+}
+
+# The picture as written and its caption, as Markdown: the form that reaches the
+# site, the EPUB and the printable book alike.
+func asMarkdown(image as string, caption as string) {
+    return [$image, "", "*" + escaped($caption) + "*"];
 }
 
 # The picture and its caption, as a block of HTML: better markup, and the
 # printable build skips it.
 func asHtml(picture as Picture, caption as string) {
-    return '<figure class="gr-figure">' + "\n" +
+    return [
+        '<figure class="gr-figure">',
         '<img src="' + html.escape(html.safeUrl($picture.src)) + '" alt="' +
-        html.escape($picture.alt) + '"/>' + "\n" +
-        "<figcaption>" + html.escape($caption) + "</figcaption>\n</figure>";
+            html.escape($picture.alt) + '"/>',
+        "<figcaption>" + html.escape($caption) + "</figcaption>",
+        "</figure>"
+    ];
 }
 
 /**
- * One chapter, with a caption under every picture that stands alone.
+ * One chapter, with a caption under every picture that stands alone in its
+ * paragraph.
  *
- * A picture inside a sentence keeps its place in the sentence, and one with no
+ * The caption takes the picture's indentation, so both stay in a list item. A
+ * picture inside a sentence keeps its place in the sentence, and one with no
  * caption to give is left exactly as written - a book that wrote no title and no
  * alt text said what it wanted.
  * @param content {string} the chapter, as Markdown
@@ -128,17 +152,18 @@ func asHtml(picture as Picture, caption as string) {
  * @throws {Error} kind "plugin" when `source` is not one of the three
  */
 export func expand(content as string, source as string, markup as bool) as string {
+    if (not strings.contains($content, "![")) {
+        return $content;
+    }
     def out as list of string;
     def lines as list of string init strings.split($content, "\n");
-    def fenced as list of bool init kit.fencedLines($content);
+    def blocks as kit.Blocks init kit.blocksIn($content);
     for (def i in 0..len($lines)) {
         def line as string init $lines[$i];
-        if ($fenced[$i]) {
-            $out[] = $line;
-            continue;
-        }
-        def m as regex.Match init regex.find(IMAGE, strings.trim($line));
-        if (len($m.groups) < 2) {
+        def image as string init strings.trim($line);
+        def m as regex.Match init regex.find(IMAGE, $image);
+        if (len($m.groups) < 2 or $blocks.kinds[$i] != "text" or $blocks.starts[$i] != $i or
+            kit.blockEnd($blocks, $i) != $i + 1) {
             $out[] = $line;
             continue;
         }
@@ -148,17 +173,25 @@ export func expand(content as string, source as string, markup as bool) as strin
             $out[] = $line;
             continue;
         }
+        def written as list of string init asMarkdown($image, $caption);
         if ($markup) {
-            $out[] = asHtml($picture, $caption);
-            continue;
+            $written = asHtml($picture, $caption);
         }
-        $out[] = asMarkdown($picture, $caption);
+        def indent as string init $line[..strings.indexOf($line, "!")];
+        for (def part in $written) {
+            $out[] = strings.trimRight($indent + $part);
+        }
+        # An HTML block runs to the next blank line.
+        if ($markup and $i + 1 < len($lines) and strings.trim($lines[$i + 1]) != "") {
+            $out[] = "";
+        }
     }
     return strings.join($out, "\n");
 }
 
 # The reply: the chapters that gained a caption, and no others.
 func replyFor(req as json.Value) {
+    kit.checkSettings($req, SETTINGS);
     def source as string init kit.settingText($req, "caption", "auto");
     def markup as bool init kit.settingBool($req, "html", false);
     def replies as list of string;

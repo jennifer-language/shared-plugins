@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <jennifer@mplx.dev>
-# pragma-jennifer-version: >=0.30.0
+# pragma-jennifer-version: >=0.31.0
 
 /**
  * White-box tests for `macros.j`, run by `jennifer test src/macros_test.j`.
@@ -145,4 +145,33 @@ func testRunRefusesARequestItCannotAnswer() {
     testing.assertEqual(run(strings.replace($req, '"api":1', '"api":2')), 1);
     testing.assertEqual(run(strings.replace($req, '"preprocessor"', '"renderer"')), 1);
     testing.assertEqual(run(""), 1);
+}
+
+func testCodeInAContainerIsLeftAlone() {
+    def values as map of string to string init valuesWith(MIXED_VARS);
+    def fence as string init "- item\n\n  ```\n  " + '{{ version }}' + "\n  ```\n";
+    testing.assertEqual(expand($fence, $values, true, "a.md"), $fence);
+    def deep as string init "1. one\n   - two\n\n     ```\n     " + '{{ version }}' +
+        "\n     ```\n";
+    testing.assertEqual(expand($deep, $values, true, "a.md"), $deep);
+    def code as string init "Text.\n\n    " + '{{ version }}' + "\n";
+    testing.assertEqual(expand($code, $values, true, "a.md"), $code);
+}
+
+func varsThatAreNoTable() {
+    valuesWith('{"vars":"1.0"}');
+}
+
+func anUnknownSetting() {
+    replyFor(json.decode(requestFor('{"varz":{}}', "x")));
+}
+
+func aTitleThatIsNotText() {
+    valuesOf(json.decode(strings.replace(requestFor(NO_SETTINGS, ""), '"A Book"', '42')));
+}
+
+func testABadSettingOrBookIsRefused() {
+    testing.assertThrows("varsThatAreNoTable", "plugin");
+    testing.assertThrows("anUnknownSetting", "plugin");
+    testing.assertThrows("aTitleThatIsNotText", "plugin");
 }

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <jennifer@mplx.dev>
-# pragma-jennifer-version: >=0.30.0
+# pragma-jennifer-version: >=0.31.0
 
 /**
  * White-box tests for `figure.j`, run by `jennifer test src/figure_test.j`.
@@ -63,7 +63,7 @@ func testACaptionSourceThatIsNoneOfTheThreeIsRefused() {
 # the whole reason it is the default.
 func testTheDefaultFormIsMarkdown() {
     def out as string init expand('![A build](p.png "How it works")' + "\n", "auto", false);
-    testing.assertEqual($out, "![A build](p.png)\n\n*How it works*\n");
+    testing.assertEqual($out, '![A build](p.png "How it works")' + "\n\n*How it works*\n");
 }
 
 func testTheMarkupFormIsAFigure() {
@@ -101,7 +101,9 @@ func testFencedCodeIsLeftAlone() {
 func testSurroundingProseIsUntouched() {
     def content as string init "Before.\n\n" + '![A build](p.png "Caption")' + "\n\nAfter.\n";
     def out as string init expand($content, "auto", false);
-    testing.assertContains($out, "Before.\n\n![A build](p.png)\n\n*Caption*\n\nAfter.");
+    testing.assertContains(
+        $out,
+        "Before.\n\n" + '![A build](p.png "Caption")' + "\n\n*Caption*\n\nAfter.");
 }
 
 func testTheReplyCarriesOnlyWhatChanged() {
@@ -123,4 +125,44 @@ func testRunRefusesARequestItCannotAnswer() {
     testing.assertEqual(run(strings.replace($req, '"api":1', '"api":2')), 1);
     testing.assertEqual(run(strings.replace($req, '"preprocessor"', '"renderer"')), 1);
     testing.assertEqual(run(""), 1);
+}
+
+# A lone closing quote is a character of the path, not a title.
+func testALoneQuoteIsNoTitle() {
+    testing.assertEqual(pictureOf("a", 'x "').src, 'x "');
+    testing.assertEqual(pictureOf("a", 'x "').title, "");
+}
+
+func testAPictureInAListItemStaysInTheItem() {
+    def content as string init "- step\n\n  " + '![A build](p.png "Caption")' + "\n\n  more\n";
+    testing.assertEqual(
+        expand($content, "auto", false),
+        "- step\n\n  " + '![A build](p.png "Caption")' + "\n\n  *Caption*\n\n  more\n");
+    testing.assertContains(
+        expand($content, "auto", true),
+        "\n  <figcaption>Caption</figcaption>\n  </figure>\n");
+}
+
+func testAPictureOnALineOfAParagraphIsLeftAlone() {
+    def content as string init "Text and\n" + '![A build](p.png "Caption")' + "\nmore.\n";
+    testing.assertEqual(expand($content, "auto", false), $content);
+}
+
+func testACaptionsOwnMarksAreEscaped() {
+    testing.assertEqual(escaped("a*b_c"), 'a\*b\_c');
+    testing.assertEqual(escaped('a \* b \c'), 'a \* b \\c');
+}
+
+# An HTML block runs to a blank line, so a heading right after would be in it.
+func testMarkupEndsBeforeTheNextLine() {
+    def out as string init expand('![A build](p.png)' + "\n# Next\n", "auto", true);
+    testing.assertContains($out, "</figure>\n\n# Next\n");
+}
+
+func anUnknownSetting() {
+    replyFor(json.decode(requestFor('{"captoin":"alt"}', "x")));
+}
+
+func testAnUnknownSettingIsRefused() {
+    testing.assertThrows("anUnknownSetting", "plugin");
 }

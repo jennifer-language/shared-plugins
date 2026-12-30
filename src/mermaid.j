@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 # pragma-jennifer-capability: exec
 
 /**
@@ -39,7 +39,9 @@ use regex;
 use hash;
 use encoding;
 use math;
+use xml;
 
+import "html.j" as html;
 import "./pluginkit.j" as kit;
 import "./pluginwork.j" as pw;
 
@@ -64,7 +66,8 @@ def const SETTINGS as list of string init [
     "font",
     "png",
     "scale",
-    "jobs"
+    "jobs",
+    "timeoutSec"
 ];
 def const RENDERERS as list of string init ["merman", "mmdr"];
 
@@ -89,6 +92,7 @@ def const ALT_ESCAPED as list of string init ["\\", "`", "*", "_", "<", ">", "&"
  * @field png {bool} also write a PNG for the printable book
  * @field scale {float} the PNG's size against the diagram's own
  * @field jobs {int} renders at a time; 0 is one per CPU
+ * @field timeoutSec {int} seconds one run of the program may take
  */
 export def struct Settings {
     renderer as string,
@@ -97,7 +101,8 @@ export def struct Settings {
     font as string,
     png as bool,
     scale as float,
-    jobs as int
+    jobs as int,
+    timeoutSec as int
 };
 
 /**
@@ -118,7 +123,8 @@ export func settingsOf(req as json.Value) as Settings {
         font: kit.settingText($req, "font", ""),
         png: kit.settingBool($req, "png", true),
         scale: kit.settingNumber($req, "scale", 2.0),
-        jobs: kit.settingInt($req, "jobs", 0)
+        jobs: kit.settingInt($req, "jobs", 0),
+        timeoutSec: kit.settingTimeout($req)
     };
     if (not lists.contains(RENDERERS, $s.renderer)) {
         kit.fail("setting `renderer` is \"" + $s.renderer + "\"; it takes \"merman\" or \"mmdr\"");
@@ -161,7 +167,8 @@ func scaleText(scale as float) {
  * @field line {int} the opening fence's line, from 1
  * @field first {int} the index of the opening fence's line
  * @field last {int} the index of the closing fence's line
- * @field indent {string} the opening fence's indentation, as written
+ * @field lead {string} what stands in front of the opening fence: its
+ *   indentation, or the marker of the list item it opens
  * @field source {string} the diagram, with the fence's indentation removed
  * @field alt {string} the alt text: the diagram's `accTitle`, or "Diagram"
  */
@@ -170,7 +177,7 @@ export def struct Diagram {
     line as int,
     first as int,
     last as int,
-    indent as string,
+    lead as string,
     source as string,
     alt as string
 };
@@ -207,7 +214,7 @@ func altMarkdown(alt as string) {
  * Find every `mermaid` fence in a chapter.
  *
  * The fences are the kit's CommonMark ones; a fence is a diagram when its info
- * string's first word is `mermaid`, exactly.
+ * string's first word is `mermaid`, exactly. One in a block quote stays code.
  * @param chapter {string} the chapter's `src`, for errors
  * @param content {string} the chapter's Markdown
  * @return {list of Diagram} the diagrams, in order
@@ -217,7 +224,7 @@ func altMarkdown(alt as string) {
 export func diagramsIn(chapter as string, content as string) as list of Diagram {
     def out as list of Diagram;
     for (def f in kit.fencesIn($content)) {
-        if (kit.languageOf($f.info) != "mermaid") {
+        if ($f.quoted or kit.languageOf($f.info) != "mermaid") {
             continue;
         }
         if (not $f.closed) {
@@ -239,7 +246,7 @@ export func diagramsIn(chapter as string, content as string) as list of Diagram 
             line: $f.first + 1,
             first: $f.first,
             last: $f.last,
-            indent: $f.indent,
+            lead: $f.lead,
             source: $source,
             alt: altOf($source)
         };
@@ -273,10 +280,11 @@ export func rewrite(
             continue;
         }
         def d as Diagram init $diagrams[$f];
-        if (len($out) > 0 and strings.trim($out[len($out) - 1]) != "") {
+        if (len($out) > 0 and strings.trim($out[len($out) - 1]) != "" and
+            strings.trim($d.lead) == "") {
             $out[] = "";
         }
-        $out[] = $d.indent + "![" + altMarkdown($d.alt) + "](" + $targets[$f] + ")";
+        $out[] = $d.lead + "![" + altMarkdown($d.alt) + "](" + $targets[$f] + ")";
         $i = $d.last + 1;
         if ($i < len($lines) and strings.trim($lines[$i]) != "") {
             $out[] = "";
@@ -313,7 +321,7 @@ func missing(s as Settings, why as string) {
 # versionOf asks the renderer what it is. Its answer goes into every name, so a
 # new renderer release redraws the book rather than mixing old pictures with new.
 func versionOf(s as Settings) {
-    def ran as kit.Ran init kit.runProgram([$s.program, "--version"], "");
+    def ran as kit.Ran init kit.runWithin([$s.program, "--version"], "", $s.timeoutSec);
     if (not $ran.started) {
         missing($s, $ran.message);
     }
@@ -482,6 +490,7 @@ func contextOf(s as Settings, dir as string) {
         ',"font":' + json.encode($s.font) +
         ',"png":' + json.encode($s.png) +
         ',"scale":' + json.encode($s.scale) +
+        ',"timeoutSec":' + json.encode($s.timeoutSec) +
         ',"dir":' + json.encode($dir) + '}');
 }
 
@@ -493,7 +502,8 @@ func settingsFrom(ctx as json.Value) {
         font: json.asString($ctx, "/font"),
         png: json.asBool($ctx, "/png"),
         scale: numberAt($ctx, "/scale"),
-        jobs: 0
+        jobs: 0,
+        timeoutSec: json.asInt($ctx, "/timeoutSec")
     };
 }
 
@@ -522,10 +532,70 @@ func checked(item as json.Value, program as string, target as string) {
     }
 }
 
+# The elements of an SVG that run or load something.
+def const ACTIVE as list of string init ["script", "foreignObject", "iframe", "object", "embed"];
+
+# checkSvg refuses an SVG that could run a script when a reader opens it by
+# itself: the renderers copy a diagram's links into it as they are written, and
+# the file is published beside the book.
+func checkSvg(item as json.Value, program as string, target as string) {
+    try {
+        def reader as xml.Reader init xml.reader(fs.readBytes($target));
+        def event as xml.Event init xml.next($reader);
+        while ($event.kind != "eof") {
+            if ($event.kind == "start") {
+                checkElement($event.node);
+            }
+            $event = xml.next($reader);
+        }
+    } catch (e) {
+        if ($e.kind == "limit") {
+            throw $e;
+        }
+        refused($item, $program, "wrote an SVG that cannot be published: " + $e.message);
+    }
+}
+
+func checkElement(node as xml.Value) {
+    if (lists.contains(ACTIVE, xml.localName($node))) {
+        kit.fail("it holds a <" + xml.localName($node) + ">");
+    }
+    for (def name in xml.attrs($node)) {
+        def value as string init xml.attr($node, $name);
+        if (regex.matches('(?i)^on', $name)) {
+            kit.fail("it holds an `" + $name + "` attribute");
+        }
+        # `html.safeUrl` answers "#" for a scheme that is not http, https or mailto.
+        if (($name == "href" or strings.endsWith($name, ":href")) and $value != "#" and
+            html.safeUrl($value) == "#") {
+            kit.fail("it links to " + $value);
+        }
+    }
+}
+
+# bounded is one call of the program for an item: a run past the deadline names the
+# first place that asked for it.
+func bounded(ctx as json.Value, item as json.Value, argv as list of string, input as string) {
+    try {
+        return kit.runWithin($argv, $input, json.asInt($ctx, "/timeoutSec"));
+    } catch (e) {
+        if ($e.kind != "timeout") {
+            throw $e;
+        }
+        kit.failAt(
+            "timeout",
+            json.asString($item, "/chapter"),
+            json.asInt($item, "/line"),
+            $e.message + "; `timeoutSec` allows more");
+    }
+}
+
 # mmdrSize is the pixel size of mmdr's PNG: the diagram's own size, which
 # `--size` reports, times the scale. mmdr has no scale of its own.
-func mmdrSize(s as Settings, item as json.Value, source as string) {
-    def ran as kit.Ran init kit.runProgram(
+func mmdrSize(ctx as json.Value, s as Settings, item as json.Value, source as string) {
+    def ran as kit.Ran init bounded(
+        $ctx,
+        $item,
         [$s.program, "-i", "-", "--size", "-t", $s.theme],
         $source);
     if ($ran.message != "") {
@@ -544,7 +614,9 @@ func mmdrSize(s as Settings, item as json.Value, source as string) {
  * @param item {json.Value} `name`, `source`, and the `chapter` and `line` of
  *   the first fence that asked for it
  * @return {string} ""
- * @throws {Error} kind "plugin" for a refused diagram, "limit" over a cap
+ * @throws {Error} kind "plugin" for a refused diagram and for an SVG that holds
+ *   a script or a link that could run one, "limit" over a cap, "timeout" past
+ *   `timeoutSec`; the diagram's files are removed then
  */
 export func drawItem(ctx as json.Value, item as json.Value) as string {
     def s as Settings init settingsFrom($ctx);
@@ -552,20 +624,23 @@ export func drawItem(ctx as json.Value, item as json.Value) as string {
     def name as string init json.asString($item, "/name");
     def source as string init json.asString($item, "/source");
     def svg as string init path.join($dir, $name + ".svg");
-    def ran as kit.Ran init kit.runProgram(svgArgs($s, $svg), $source);
+    errdefer fs.removeAll($svg);
+    def ran as kit.Ran init bounded($ctx, $item, svgArgs($s, $svg), $source);
     if ($ran.message != "") {
         refused($item, $s.program, $ran.message);
     }
     checked($item, $s.program, $svg);
+    checkSvg($item, $s.program, $svg);
     if (not $s.png) {
         return "";
     }
     def png as string init path.join($dir, $name + ".png");
+    errdefer fs.removeAll($png);
     def size as list of int init [0, 0];
     if ($s.renderer == "mmdr") {
-        $size = mmdrSize($s, $item, $source);
+        $size = mmdrSize($ctx, $s, $item, $source);
     }
-    $ran = kit.runProgram(pngArgs($s, $png, $size), $source);
+    $ran = bounded($ctx, $item, pngArgs($s, $png, $size), $source);
     if ($ran.message != "") {
         refused($item, $s.program, $ran.message);
     }

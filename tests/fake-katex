@@ -12,6 +12,7 @@
 #   UNSAFE  draw the formula in the error colour (-c), as katex does for a
 #           command it may not run without --trust
 #   SLOW    sleep first, so a later formula finishes before an earlier one
+#   HANG    do not finish
 #   EMPTY   exit 0 and write nothing
 #
 # FAKE_KATEX_DIR, when set, is where each call leaves a mark while it runs and
@@ -44,6 +45,7 @@ if [ -n "${FAKE_KATEX_DIR:-}" ]; then
 fi
 
 case "$tex" in *SLOW*) sleep 0.5 ;; esac
+case "$tex" in *HANG*) sleep 60 ;; esac
 case "$tex" in
     *BROKEN*)
         echo "/usr/lib/node_modules/katex/dist/katex.js:17690" >&2

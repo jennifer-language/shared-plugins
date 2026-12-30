@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <jennifer@mplx.dev>
-# pragma-jennifer-version: >=0.30.0
+# pragma-jennifer-version: >=0.31.0
 
 /**
  * `:rocket:` in a chapter, the character in the page.
@@ -15,8 +15,9 @@
  * that identifies it - a table of look-alike glyphs is a table nobody can
  * review.
  *
- * Two things worth knowing before turning it on. Fenced code is left alone, so
- * a page about shortcodes still shows them. And **the printable book draws what
+ * Two things worth knowing before turning it on. Code is left alone, fenced,
+ * indented or in a sentence, and a backslash in front of a shortcode prints it,
+ * so a page about shortcodes still shows them. And **the printable book draws what
  * its fonts carry**: an emoji reaches the PDF as whatever `TRANSLITERATIONS` in
  * `src/pdfbook.j` says, or as a question mark if it says nothing, which is
  * exactly what `scripts/check-print.j` reports. A book with a PDF should run it
@@ -29,11 +30,14 @@ use json;
 use strings;
 use convert;
 use maps;
+use regex;
 import "./pluginkit.j" as kit;
 
-# The characters a shortcode may hold, which is what makes `:not a code:` prose
-# and `:white_check_mark:` a name.
-def const CODE as string init "abcdefghijklmnopqrstuvwxyz0123456789_+-";
+def const SETTINGS as list of string init ["extra"];
+
+# A shortcode up to its closing colon, and the characters its name may hold,
+# which is what makes `:not a code:` prose and `:white_check_mark:` a name.
+def const CODE as string init ':[a-z0-9_+-]+';
 
 # A name that stands beside a word is part of that word - a ratio like `1:2:3`,
 # or a time. A shortcode stands on its own.
@@ -156,17 +160,19 @@ export func characterOf(points as list of int) as string {
  * @param req {json.Value} the decoded request
  * @return {map of string to string} shortcode names, without the colons, to
  *   the characters they stand for
- * @throws {Error} kind "plugin" when an added entry is not a piece of text
+ * @throws {Error} kind "plugin" when `extra` is not a table, or an added entry
+ *   is not a piece of text or has a name no shortcode can have
  */
 export func table(req as json.Value) as map of string to string {
     def out as map of string to string;
     for (def name in maps.keys(SHORTCODES)) {
         $out[$name] = characterOf(SHORTCODES[$name]);
     }
-    if (not kit.hasSetting($req, "extra")) {
-        return $out;
-    }
-    for (def name in json.keys($req, "/plugin/settings/extra")) {
+    for (def name in kit.settingTable($req, "extra")) {
+        if (not regex.matches("^" + CODE + "$", ":" + $name)) {
+            kit.fail("the extra shortcode \"" + $name +
+                "\" can never match: a name is of a-z, 0-9, `_`, `+` and `-`");
+        }
         def at as string init "/plugin/settings/extra/" + kit.pointerKey($name);
         if (json.typeOf(json.get($req, $at)) != "string") {
             kit.fail("the extra shortcode \"" + $name + "\" is not a piece of text");
@@ -185,79 +191,67 @@ func wordAt(line as string, i as int) {
     return strings.contains(WORD, $line[$i..$i + 1]);
 }
 
-# The shortcode that starts at `from`, or "": the colon, a name, a colon, and a
-# boundary on each side.
-func codeAt(line as string, from as int) {
-    def stop as int init $from + 1;
-    while ($stop < len($line) and
-        strings.contains(CODE, $line[$stop..$stop + 1])) {
-        $stop = $stop + 1;
-    }
-    if ($stop >= len($line) or $stop == $from + 1) {
-        return "";
-    }
-    if ($line[$stop..$stop + 1] != ":") {
-        return "";
-    }
-    if (wordAt($line, $from - 1) or wordAt($line, $stop + 1)) {
-        return "";
-    }
-    return $line[$from + 1..$stop];
-}
-
-# One line, with every shortcode the table knows replaced. A name it does not
-# know is left exactly as written: a colon is punctuation long before it is
-# markup, and a book is full of them.
-func expandLine(line as string, codes as map of string to string) {
-    # A shortcode needs a colon, and most lines have none.
-    if (not strings.contains($line, ":")) {
+# One line, with every shortcode the table knows replaced: a name between two
+# colons, with a boundary on each side. A name it does not know is left exactly
+# as written: a colon is punctuation long before it is markup, and a book is full
+# of them. `prose` is the line with its code spans overwritten.
+func expandLine(line as string, prose as string, codes as map of string to string) {
+    if (not strings.contains($prose, ":")) {
         return $line;
     }
-    def out as string init "";
-    def i as int init 0;
-    while ($i < len($line)) {
-        if ($line[$i..$i + 1] != ":") {
-            $out = $out + $line[$i..$i + 1];
-            $i = $i + 1;
+    def out as list of string;
+    def at as int init 0;
+    for (def m in regex.findAll(CODE, $prose)) {
+        def name as string init $m.text[1..];
+        def stop as int init $m.end + 1;
+        if ($m.start < $at or $stop > len($prose) or $prose[$m.end..$stop] != ":" or
+            not maps.has($codes, $name) or wordAt($prose, $m.start - 1) or
+            wordAt($prose, $stop)) {
             continue;
         }
-        def name as string init codeAt($line, $i);
-        if ($name == "" or not maps.has($codes, $name)) {
-            $out = $out + ":";
-            $i = $i + 1;
-            continue;
+        if ($m.start > 0 and $prose[$m.start - 1..$m.start] == "\\") {
+            $out[] = $line[$at..$m.start - 1];
+            $out[] = $line[$m.start..$stop];
+        } else {
+            $out[] = $line[$at..$m.start];
+            $out[] = $codes[$name];
         }
-        $out = $out + $codes[$name];
-        $i = $i + len($name) + 2;
+        $at = $stop;
     }
-    return $out;
+    $out[] = $line[$at..];
+    return strings.join($out, "");
 }
 
 /**
  * One chapter, with its shortcodes replaced.
  *
- * Fenced code is left alone, so a page about shortcodes still shows them.
+ * Code is left alone, so a page about shortcodes still shows them, and
+ * `\:rocket:` prints `:rocket:`.
  * @param content {string} the chapter, as Markdown
  * @param codes {map of string to string} the shortcodes this build knows
  * @return {string} the chapter
  */
 export func expand(content as string, codes as map of string to string) as string {
+    if (not regex.matches(CODE + ":", $content)) {
+        return $content;
+    }
     def out as list of string;
     def lines as list of string init strings.split($content, "\n");
-    def fenced as list of bool init kit.fencedLines($content);
+    def blocks as kit.Blocks init kit.blocksIn($content);
+    def prose as list of string init kit.withoutCodeSpans($lines, $blocks);
     for (def i in 0..len($lines)) {
-        def line as string init $lines[$i];
-        if ($fenced[$i]) {
-            $out[] = $line;
+        if ($blocks.kinds[$i] == "fence" or $blocks.kinds[$i] == "code") {
+            $out[] = $lines[$i];
             continue;
         }
-        $out[] = expandLine($line, $codes);
+        $out[] = expandLine($lines[$i], $prose[$i], $codes);
     }
     return strings.join($out, "\n");
 }
 
 # The reply: the chapters that used a shortcode, and no others.
 func replyFor(req as json.Value) {
+    kit.checkSettings($req, SETTINGS);
     def codes as map of string to string init table($req);
     def replies as list of string;
     for (def i in 0..json.length($req, "/chapters")) {

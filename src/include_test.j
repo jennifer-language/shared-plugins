@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <jennifer@mplx.dev>
-# pragma-jennifer-version: >=0.30.0
+# pragma-jennifer-version: >=0.31.0
 
 /**
  * White-box tests for `include.j`, run by `jennifer test src/include_test.j`.
@@ -126,7 +126,8 @@ func testADirectiveIsReplacedByTheFile() {
     def out as string init expand(
         path.join($root, "book"),
         "index.md",
-        "Before\n\n" + '{{#include examples/hello.j}}' + "\n\nAfter\n");
+        "Before\n\n" + '{{#include examples/hello.j}}' + "\n\nAfter\n",
+        MAX_BYTES);
     testing.assertContains($out, "Before\n\none\ntwo\nthree\nfour\nfive\n\nAfter");
     fs.removeAll($root);
 }
@@ -135,10 +136,10 @@ func testADirectiveMayNameARange() {
     def root as string init bookTree();
     def book as string init path.join($root, "book");
     testing.assertContains(
-        expand($book, "index.md", '{{#include examples/hello.j:2:3}}' + "\n"),
+        expand($book, "index.md", '{{#include examples/hello.j:2:3}}' + "\n", MAX_BYTES),
         "two\nthree");
     testing.assertContains(
-        expand($book, "index.md", '{{#include examples/hello.j:4}}' + "\n"),
+        expand($book, "index.md", '{{#include examples/hello.j:4}}' + "\n", MAX_BYTES),
         "four\nfive");
     fs.removeAll($root);
 }
@@ -148,7 +149,9 @@ func testADirectiveMayNameARange() {
 func testADirectiveInASentenceIsProse() {
     def root as string init bookTree();
     def content as string init 'Write {{#include examples/hello.j}} to pull a file in.' + "\n";
-    testing.assertEqual(expand(path.join($root, "book"), "index.md", $content), $content);
+    testing.assertEqual(
+        expand(path.join($root, "book"), "index.md", $content, MAX_BYTES),
+        $content);
     fs.removeAll($root);
 }
 
@@ -159,7 +162,8 @@ func testABackslashPrintsTheDirective() {
     def out as string init expand(
         path.join($root, "book"),
         "index.md",
-        '\{{#include examples/hello.j}}' + "\n");
+        '\{{#include examples/hello.j}}' + "\n",
+        MAX_BYTES);
     testing.assertEqual($out, '{{#include examples/hello.j}}' + "\n");
     fs.removeAll($root);
 }
@@ -170,7 +174,11 @@ func testAnIncludedFilesOwnDirectivesAreLeftAlone() {
     def root as string init bookTree();
     def book as string init path.join($root, "book");
     fs.writeString(path.join($book, "examples/nested.j"), '{{#include examples/hello.j}}' + "\n");
-    def out as string init expand($book, "index.md", '{{#include examples/nested.j}}' + "\n");
+    def out as string init expand(
+        $book,
+        "index.md",
+        '{{#include examples/nested.j}}' + "\n",
+        MAX_BYTES);
     testing.assertContains($out, '{{#include examples/hello.j}}');
     testing.assertFalse(strings.contains($out, "three"));
     fs.removeAll($root);
@@ -213,7 +221,7 @@ func testRunRefusesARequestItCannotAnswer() {
 # What `expand` refused, at its place, or "" when it took the chapter.
 func refusalIn(book as string, content as string) {
     try {
-        expand($book, "guide.md", $content);
+        expand($book, "guide.md", $content, MAX_BYTES);
     } catch (e) {
         testing.assertEqual($e.kind, "plugin");
         return $e.message;
@@ -268,4 +276,75 @@ func testASymbolicLinkOutOfTheBookIsRefused() {
 func testABookRootedAtTheWorkingDirectoryResolves() {
     testing.assertEqual(resolve(".", "src/include.j"), "src/include.j");
     testing.assertEqual(resolve("./", "./src/include.j"), "src/include.j");
+}
+
+# What `expand` threw under a cap, as "kind message".
+func thrownUnder(book as string, content as string, maxBytes as int) {
+    try {
+        expand($book, "guide.md", $content, $maxBytes);
+    } catch (e) {
+        return $e.kind + " " + $e.message;
+    }
+    return "";
+}
+
+# hello.j is 24 bytes, 23 of them put in the chapter.
+func testTheSizeCaps() {
+    def root as string init bookTree();
+    def book as string init path.join($root, "book");
+    def line as string init '{{#include examples/hello.j}}' + "\n";
+    testing.assertEqual(thrownUnder($book, $line, 24), "");
+    testing.assertContains(
+        thrownUnder($book, "x\n" + $line, 23),
+        "limit guide.md:2: examples/hello.j: 24 bytes, over the 23");
+    testing.assertEqual(thrownUnder($book, strings.replicate($line, 4), 24), "");
+    testing.assertContains(
+        thrownUnder($book, strings.replicate($line, 5), 24),
+        "limit guide.md:5: the chapter includes over 96 bytes");
+    fs.removeAll($root);
+}
+
+func repliesWith(root as string, settings as string) {
+    replyFor(json.decode(strings.replace(
+        requestFor($root, '{{#include examples/hello.j}}' + "\n"),
+        '"settings":{}',
+        '"settings":' + $settings)));
+}
+
+func testTheCapIsASetting() {
+    def root as string init bookTree();
+    repliesWith($root, '{"maxBytes":0}');
+    def kinds as list of string;
+    for (def settings in ['{"maxBytes":10}', '{"maxBytes":-1}', '{"maxbytes":10}']) {
+        try {
+            repliesWith($root, $settings);
+        } catch (e) {
+            $kinds[] = $e.kind;
+        }
+    }
+    testing.assertEqual($kinds, ["limit", "plugin", "plugin"]);
+    fs.removeAll($root);
+}
+
+# A range too long to be a line number is malformed, and a file that is not
+# text is refused where the directive stands.
+func testWhatAFileCannotGiveIsRefusedAtItsLine() {
+    def root as string init bookTree();
+    def book as string init path.join($root, "book");
+    testing.assertContains(
+        thrownUnder($book, '{{#include examples/hello.j:99999999999999999999}}', 99),
+        "plugin guide.md:1: not a directive");
+    fs.writeBytes(path.join($book, "bad.bin"), encoding.fromText("hex", "61fffe"));
+    testing.assertContains(thrownUnder($book, "x\n" + '{{#include bad.bin}}', 99), "guide.md:2: ");
+    fs.removeAll($root);
+}
+
+func testTheDirectivesIndentationIsKept() {
+    def root as string init bookTree();
+    def book as string init path.join($root, "book");
+    fs.writeString(path.join($book, "gap.txt"), "one\n\ntwo\n");
+    testing.assertEqual(
+        expand($book, "index.md", "- item\n\n  " + '{{#include gap.txt}}' + "\n", MAX_BYTES),
+        "- item\n\n  one\n\n  two\n");
+    fs.removeAll($root);
 }

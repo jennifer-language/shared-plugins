@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <jennifer@mplx.dev>
-# pragma-jennifer-version: >=0.30.0
+# pragma-jennifer-version: >=0.31.0
 
 /**
  * Reference chapters written from Jennifer docblocks.
@@ -24,7 +24,9 @@
  *
  * Paths are relative to where the build runs, not to the book, because source
  * code usually sits beside a book rather than inside it - `{{#apiref src}}` from
- * a project whose book is `docs/`.
+ * a project whose book is `docs/`. One that leads out of the directory the build
+ * runs in, with `..`, an absolute path or a symbolic link, is refused, and so is
+ * a file that is not a `.j` file.
  * @module apiref
  * @author mplx <jennifer@mplx.dev>
  * @license LGPL-3.0-only
@@ -36,6 +38,7 @@ use strings;
 use convert;
 use lists;
 use regex;
+use os;
 
 import "docblock.j" as docblock;
 import "./pluginkit.j" as kit;
@@ -44,24 +47,22 @@ import "./pluginkit.j" as kit;
 # about the syntax, which the chapter documenting this plugin is full of.
 def const DIRECTIVE as string init '^[ \t]*\{\{#apiref[ \t]+([^}]+?)[ \t]*\}\}[ \t]*$';
 
+# A line that starts like a directive; one that does not then match DIRECTIVE
+# is malformed.
+def const OPENER as string init '^[ \t]*\{\{#apiref';
+
 # A directive with a backslash in front of it prints itself, which is how a book
 # documents the syntax.
 def const ESCAPED as string init '^([ \t]*)\\(\{\{#apiref.*)$';
 
+def const SETTINGS as list of string init ["depth", "private"];
+
+# The deepest level a module's heading may take: its members' are one deeper,
+# and Markdown stops at six.
+def const MAX_DEPTH as int init 5;
+
 func hashes(level as int) {
     return strings.replicate("#", $level);
-}
-
-# A heading level is clamped rather than allowed to run past six, where Markdown
-# stops having headings.
-func clamped(level as int) {
-    if ($level < 2) {
-        return 2;
-    }
-    if ($level > 6) {
-        return 6;
-    }
-    return $level;
 }
 
 # Prose from a docblock is already Markdown - the format is written for people
@@ -187,21 +188,21 @@ func fileSection(file as string, level as int, private as bool) {
     }
     for (def s in $doc.structs) {
         if ($s.exported or $private) {
-            for (def line in structSection($s, clamped($level + 1))) {
+            for (def line in structSection($s, $level + 1)) {
                 $out[] = $line;
             }
         }
     }
     for (def f in $doc.funcs) {
         if ($f.exported or $private) {
-            for (def line in funcSection($f, clamped($level + 1))) {
+            for (def line in funcSection($f, $level + 1)) {
                 $out[] = $line;
             }
         }
     }
     for (def c in $doc.consts) {
         if ($c.exported or $private) {
-            for (def line in constSection($c, clamped($level + 1))) {
+            for (def line in constSection($c, $level + 1)) {
                 $out[] = $line;
             }
         }
@@ -213,6 +214,9 @@ func fileSection(file as string, level as int, private as bool) {
 # build. A single file is a path too.
 func sourcesUnder(root as string) {
     if (fs.isFile($root)) {
+        if (not strings.endsWith($root, ".j")) {
+            kit.fail($root + ": not a Jennifer source, a `.j` file");
+        }
         return [$root];
     }
     if (not fs.isDir($root)) {
@@ -235,6 +239,42 @@ func sourcesUnder(root as string) {
     return lists.sort($out);
 }
 
+# Refuse a path outside `base`, the directory the build runs in, with every
+# symbolic link followed.
+func inside(base as string, wanted as string) {
+    def target as string init $wanted;
+    if (not path.isAbs($target)) {
+        $target = path.join($base, $target);
+    }
+    if (not fs.exists($target)) {
+        kit.fail($wanted + ": no such file or directory");
+    }
+    def realBase as string init strings.trimSuffix(fs.realpath($base), "/");
+    if (not strings.startsWith(fs.realpath($target) + "/", $realBase + "/")) {
+        kit.fail($wanted + ": outside the directory the build runs in");
+    }
+}
+
+# What one directive line stands for, refused at its place in the chapter.
+func expanded(at as Place, line as string, level as int, private as bool) {
+    def m as regex.Match init regex.find(DIRECTIVE, $line);
+    if (len($m.groups) == 0) {
+        kit.failAt(
+            "plugin",
+            $at.chapter,
+            $at.line,
+            "not a directive: " + strings.trim($line) +
+                ' (write {{#apiref PATH}} alone on the line)');
+    }
+    try {
+        def wanted as string init strings.trim($m.groups[0]);
+        inside($at.base, $wanted);
+        return reference($wanted, $level, $private);
+    } catch (e) {
+        kit.failAt($e.kind, $at.chapter, $at.line, $e.message);
+    }
+}
+
 func reference(root as string, level as int, private as bool) {
     def out as list of string;
     for (def file in sourcesUnder($root)) {
@@ -247,32 +287,48 @@ func reference(root as string, level as int, private as bool) {
 
 # --- expanding a chapter ---------------------------------------------
 
+# Where a directive is: the build's directory, the chapter and the line.
+def struct Place {
+    base as string,
+    chapter as string,
+    line as int
+};
+
 /**
  * One chapter with its `{{#apiref}}` directives expanded.
  *
  * A directive stands alone on its line; one inside a sentence is prose about
  * the syntax. A line that carries a backslash in front of a directive prints
  * the directive instead of following it, which is how a book documents it.
+ * @param base {string} the directory the build runs in
+ * @param chapter {string} the chapter's `src`, for the messages
  * @param content {string} the chapter's Markdown
  * @param level {int} the heading level a module gets
  * @param private {bool} whether to document what a module does not export
  * @return {string} the chapter, expanded
- * @throws {Error} kind "plugin" when a directive names a path with no sources
+ * @throws {Error} at the chapter and line, kind "plugin" for a malformed
+ *   directive and one that names a path with no sources or outside `base`
  */
-export func expand(content as string, level as int, private as bool) as string {
+export func expand(
+    base as string,
+    chapter as string,
+    content as string,
+    level as int,
+    private as bool) as string {
     def out as list of string;
+    def at as Place init Place{base: $base, chapter: $chapter, line: 0};
     for (def line in strings.split($content, "\n")) {
+        $at.line = $at.line + 1;
         def esc as regex.Match init regex.find(ESCAPED, $line);
         if (len($esc.groups) > 0) {
             $out[] = $esc.groups[0] + $esc.groups[1];
             continue;
         }
-        def m as regex.Match init regex.find(DIRECTIVE, $line);
-        if (len($m.groups) == 0) {
+        if (not regex.matches(OPENER, $line)) {
             $out[] = $line;
             continue;
         }
-        $out[] = reference(strings.trim($m.groups[0]), $level, $private);
+        $out[] = expanded($at, $line, $level, $private);
     }
     return strings.join($out, "\n");
 }
@@ -286,18 +342,20 @@ export func expand(content as string, level as int, private as bool) as string {
  */
 export func reply(request as string) as string {
     def req as json.Value init kit.request($request, "preprocessor");
-    def level as int init 2;
-    if (kit.hasSetting($req, "depth")) {
-        $level = clamped(kit.settingInt($req, "depth", 2));
+    kit.checkSettings($req, SETTINGS);
+    def level as int init kit.settingInt($req, "depth", 2);
+    if ($level < 1 or $level > MAX_DEPTH) {
+        kit.fail("setting `depth` must be 1 to " + convert.toString(MAX_DEPTH));
     }
     def private as bool init kit.settingBool($req, "private", false);
     def replies as list of string;
     for (def i in 0..json.length($req, "/chapters")) {
         def at as string init "/chapters/" + convert.toString($i);
         def content as string init json.asString($req, $at + "/content");
-        def expanded as string init expand($content, $level, $private);
-        if ($expanded != $content) {
-            $replies[] = kit.chapterReply(json.asString($req, $at + "/src"), $expanded);
+        def src as string init json.asString($req, $at + "/src");
+        def out as string init expand(os.cwd(), $src, $content, $level, $private);
+        if ($out != $content) {
+            $replies[] = kit.chapterReply($src, $out);
         }
     }
     return kit.preprocessorReply($replies);

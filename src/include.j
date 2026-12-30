@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <jennifer@mplx.dev>
-# pragma-jennifer-version: >=0.30.0
+# pragma-jennifer-version: >=0.31.0
 
 /**
  * `{{#include}}`: a file pulled into a chapter.
@@ -19,7 +19,8 @@
  * and a preprocessor that reads `/etc/passwd` into a page because someone wrote
  * a chapter that says so is a hole rather than a feature. A line that starts a
  * directive and is not one, and a range that names no lines of the file, are
- * errors: the book meant to quote something.
+ * errors: the book meant to quote something. So is a file, or a chapter's
+ * includes together, over the size caps (`maxBytes`).
  *
  * This is also the reference implementation of the preprocessor contract, and it
  * is deliberately the plugin that needs nothing installed: read a JSON request
@@ -35,14 +36,23 @@ use json;
 use regex;
 use strings;
 use convert;
+use encoding;
+use math;
 import "./pluginkit.j" as kit;
 
 # `{{#include path}}`, `{{#include path:from}}`, `{{#include path:from:to}}`.
 # The directive stands alone on its line: a marker inside a sentence is prose
 # about the syntax, which a manual documenting this plugin is full of.
-def const RANGE as string init '(?::([0-9]+))?(?::([0-9]+))?';
-def const DIRECTIVE as string init '^[ \t]*\{\{#include[ \t]+([^:}]+?)' + RANGE +
+def const RANGE as string init '(?::([0-9]{1,9}))?(?::([0-9]{1,9}))?';
+def const DIRECTIVE as string init '^([ \t]*)\{\{#include[ \t]+([^:}]+?)' + RANGE +
     '[ \t]*\}\}[ \t]*$';
+
+def const SETTINGS as list of string init ["maxBytes"];
+
+# The most bytes a file may have to be included, unless `maxBytes` says
+# otherwise, and how many times that one chapter's includes may come to.
+def const MAX_BYTES as int init 1048576;
+def const CHAPTER_FACTOR as int init 4;
 
 # A line that starts like a directive; one that does not then match DIRECTIVE
 # is malformed.
@@ -145,16 +155,29 @@ func number(text as string) as int {
  *
  * Directives are resolved once, not recursively: a file that includes a file
  * that includes a file is a knot to untangle at three in the morning, and
- * nothing in a book needs it.
+ * nothing in a book needs it. The lines pulled in take the directive's
+ * indentation, so a directive in a list item stays in it.
  * @param root {string} the book's source directory
  * @param chapter {string} the chapter's `src`, for the messages
  * @param content {string} the chapter, as Markdown
+ * @param maxBytes {int} the largest file to include; a chapter's includes may
+ *   come to four times that
  * @return {string} the chapter, with the files pulled in
- * @throws {Error} kind "plugin", at the chapter and line, for a malformed
- *   directive and one that names something it may not read
+ * @throws {Error} at the chapter and line: kind "plugin" for a malformed
+ *   directive and one that names something it may not read, "limit" over a cap,
+ *   "fs" for a file that cannot be read as text
  */
-export func expand(root as string, chapter as string, content as string) as string {
+export func expand(
+    root as string,
+    chapter as string,
+    content as string,
+    maxBytes as int) as string {
     def out as list of string;
+    def total as int init 0;
+    def most as int init math.MAX_INT;
+    if ($maxBytes < math.MAX_INT // CHAPTER_FACTOR) {
+        $most = $maxBytes * CHAPTER_FACTOR;
+    }
     def n as int init 0;
     for (def line in strings.split($content, "\n")) {
         $n = $n + 1;
@@ -167,14 +190,39 @@ export func expand(root as string, chapter as string, content as string) as stri
             $out[] = $line;
             continue;
         }
-        $out[] = included($root, $chapter, $n, $line);
+        def text as string init included($root, $chapter, $n, $line, $maxBytes);
+        $total = $total + encoding.lenBytes($text);
+        if ($total > $most) {
+            kit.failAt(
+                "limit",
+                $chapter,
+                $n,
+                "the chapter includes over " + convert.toString($most) + " bytes" + LIFT);
+        }
+        $out[] = $text;
     }
     return strings.join($out, "\n");
 }
 
+# What a cap's message ends with.
+def const LIFT as string init "; set `maxBytes` to include more";
+
+# Text with `indent` in front of every line that is not empty.
+func indented(indent as string, text as string) {
+    if ($indent == "" or $text == "") {
+        return $text;
+    }
+    return $indent + regex.replace('\n([^\n])', $text, "\n" + $indent + "$1");
+}
+
 # included is what one directive line stands for, refused at its place in the
 # chapter when it is not a directive or names nothing it may quote.
-func included(root as string, chapter as string, n as int, line as string) as string {
+func included(
+    root as string,
+    chapter as string,
+    n as int,
+    line as string,
+    maxBytes as int) as string {
     def m as regex.Match init regex.find(DIRECTIVE, $line);
     if (len($m.groups) == 0) {
         kit.failAt(
@@ -185,34 +233,47 @@ func included(root as string, chapter as string, n as int, line as string) as st
                 ' (write {{#include PATH}}, {{#include PATH:FROM}} or {{#include PATH:FROM:TO}}' +
                 " alone on the line)");
     }
-    if (($m.groups[1] != "" and number($m.groups[1]) == 0) or
-        ($m.groups[2] != "" and number($m.groups[2]) == 0)) {
+    if (($m.groups[2] != "" and number($m.groups[2]) == 0) or
+        ($m.groups[3] != "" and number($m.groups[3]) == 0)) {
         kit.failAt("plugin", $chapter, $n, "lines count from 1: " + strings.trim($line));
     }
     try {
-        def file as string init resolve($root, $m.groups[0]);
-        return slice(
-            strings.trim($m.groups[0]),
-            fs.readString($file),
-            number($m.groups[1]),
-            number($m.groups[2]));
-    } catch (e) {
-        if ($e.kind != "plugin") {
-            throw $e;
+        def name as string init strings.trim($m.groups[1]);
+        def file as string init resolve($root, $name);
+        def size as int init fs.stat($file).size;
+        if ($size > $maxBytes) {
+            kit.limit($name + ": " + convert.toString($size) + " bytes, over the " +
+                convert.toString($maxBytes) + " an included file may have" + LIFT);
         }
-        kit.failAt("plugin", $chapter, $n, $e.message);
+        return indented(
+            $m.groups[0],
+            slice($name, fs.readString($file), number($m.groups[2]), number($m.groups[3])));
+    } catch (e) {
+        kit.failAt($e.kind, $chapter, $n, $e.message);
     }
     return "";
 }
 
 # The reply: the chapters that carried a directive, and no others.
 func replyFor(req as json.Value) {
+    kit.checkSettings($req, SETTINGS);
+    def maxBytes as int init kit.settingInt($req, "maxBytes", 0);
+    if ($maxBytes < 0) {
+        kit.fail("setting `maxBytes` must be 0 or more");
+    }
+    if ($maxBytes == 0) {
+        $maxBytes = MAX_BYTES;
+    }
     def root as string init json.asString($req, "/book/src");
     def replies as list of string;
     for (def i in 0..json.length($req, "/chapters")) {
         def at as string init "/chapters/" + convert.toString($i);
         def content as string init json.asString($req, $at + "/content");
-        def expanded as string init expand($root, json.asString($req, $at + "/src"), $content);
+        def expanded as string init expand(
+            $root,
+            json.asString($req, $at + "/src"),
+            $content,
+            $maxBytes);
         if ($expanded != $content) {
             $replies[] = kit.chapterReply(json.asString($req, $at + "/src"), $expanded);
         }

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 # pragma-jennifer-capability: exec
 
 /**
@@ -67,13 +67,16 @@ def const SETTINGS as list of string init [
     "leqno",
     "fleqn",
     "program",
-    "jobs"
+    "jobs",
+    "timeoutSec"
 ];
 
 # The characters Markdown, or a later preprocessor, could still read in the
 # text between the tags: emphasis, code, links, Grimoire's mark / sub / sup,
 # table cells, macros (`{{ }}`) and shortcodes (`:x:`). They are written as
-# numeric entities, which every edition reads back as the character.
+# numeric entities, which every edition reads back as the character. So are the
+# line breaks of the TeX source: a blank line would end the HTML block, and any
+# line not indented the list item around it.
 def const ENCODED as list of string init [
     "\\",
     "`",
@@ -87,7 +90,9 @@ def const ENCODED as list of string init [
     "=",
     "^",
     "|",
-    ":"
+    ":",
+    "\n",
+    "\r"
 ];
 
 # --- settings ---------------------------------------------------------
@@ -102,6 +107,7 @@ def const ENCODED as list of string init [
  * @field fleqn {bool} display maths flush left
  * @field program {string} katex's command: a name on PATH or a path
  * @field jobs {int} formulas typeset at a time; 0 is one per CPU
+ * @field timeoutSec {int} seconds one run of the program may take
  */
 export def struct Settings {
     inline as bool,
@@ -111,7 +117,8 @@ export def struct Settings {
     leqno as bool,
     fleqn as bool,
     program as string,
-    jobs as int
+    jobs as int,
+    timeoutSec as int
 };
 
 # macrosOf reads the `macros` table: a macro name, starting with a backslash,
@@ -160,7 +167,8 @@ export func settingsOf(req as json.Value) as Settings {
         leqno: kit.settingBool($req, "leqno", false),
         fleqn: kit.settingBool($req, "fleqn", false),
         program: kit.settingText($req, "program", ""),
-        jobs: kit.settingInt($req, "jobs", 0)
+        jobs: kit.settingInt($req, "jobs", 0),
+        timeoutSec: kit.settingTimeout($req)
     };
     if ($s.program == "") {
         $s.program = "katex";
@@ -227,7 +235,9 @@ export func argsOf(s as Settings) as list of string {
  *   offset of its `$` in the paragraph text
  * @field last {int} display: the fence's last line index; inline: the offset
  *   just past its closing `$`
- * @field indent {string} display: the fence's indentation
+ * @field indent {string} display: what a line in the fence's place starts with
+ * @field lead {string} display: what stands in front of the fence, `indent` or
+ *   the marker of the list item it opens
  */
 export def struct Formula {
     chapter as string,
@@ -236,7 +246,8 @@ export def struct Formula {
     tex as string,
     first as int,
     last as int,
-    indent as string
+    indent as string,
+    lead as string
 };
 
 # checkSize refuses a formula over the source cap.
@@ -251,7 +262,8 @@ func checkSize(f as Formula) {
 }
 
 /**
- * The display formulas in a chapter: its `math` fences.
+ * The display formulas in a chapter: its `math` fences. One in a block quote
+ * stays code.
  * @param chapter {string} the chapter's `src`, for errors
  * @param content {string} the chapter's Markdown
  * @return {list of Formula} the formulas, in order
@@ -261,7 +273,7 @@ func checkSize(f as Formula) {
 export func displaysIn(chapter as string, content as string) as list of Formula {
     def out as list of Formula;
     for (def f in kit.fencesIn($content)) {
-        if (kit.languageOf($f.info) != "math") {
+        if ($f.quoted or kit.languageOf($f.info) != "math") {
             continue;
         }
         if (not $f.closed) {
@@ -277,39 +289,13 @@ export func displaysIn(chapter as string, content as string) as list of Formula 
             tex: strings.trimRight($f.body),
             first: $f.first,
             last: $f.last,
-            indent: $f.indent
+            indent: $f.indent,
+            lead: $f.lead
         };
         checkSize($formula);
         $out[] = $formula;
     }
     return $out;
-}
-
-# How many times `mark` repeats in `chars` from `at`.
-func runAt(chars as list of string, at as int, mark as string) {
-    def n as int init 0;
-    while ($at + $n < len($chars) and $chars[$at + $n] == $mark) {
-        $n = $n + 1;
-    }
-    return $n;
-}
-
-# closingRun finds the backtick run of exactly `size` that closes a code span
-# opened before `from`, or -1.
-func closingRun(chars as list of string, from as int, size as int) {
-    def i as int init $from;
-    while ($i < len($chars)) {
-        if ($chars[$i] != "`") {
-            $i = $i + 1;
-            continue;
-        }
-        def n as int init runAt($chars, $i, "`");
-        if ($n == $size) {
-            return $i;
-        }
-        $i = $i + $n;
-    }
-    return -1;
 }
 
 # spanText is a code span's content as CommonMark reads it: line endings are
@@ -324,24 +310,22 @@ func spanText(raw as string) {
     return $text;
 }
 
-# escapes reports whether the character at `i` is a backslash escaping the
-# punctuation after it.
-func escapes(chars as list of string, i as int) {
-    return $chars[$i] == "\\" and $i + 1 < len($chars) and
-        strings.contains(PUNCTUATION, $chars[$i + 1]);
+# escaped reports whether an odd run of backslashes stands in front of `i`.
+func escaped(chars as list of string, i as int) {
+    def n as int init 0;
+    while ($n < $i and $chars[$i - $n - 1] == "\\") {
+        $n = $n + 1;
+    }
+    return $n % 2 == 1;
 }
-
-# ASCII punctuation, which a backslash escapes in Markdown.
-def const PUNCTUATION as string init "!\"#$%&'()*+,-./:;<=>?@[\\]^_`\{|\}~";
 
 /**
  * The inline formulas in one paragraph's text: every code span that a `$`
  * opens and a `$` closes, `` $`...`$ ``.
  *
- * The text is read the way CommonMark reads code spans: a backslash escapes the
- * punctuation after it (so `` \$`x`$ `` is a dollar and a code span), a run of
- * backticks is closed only by a run of the same length, and every other code
- * span is skipped whole, `$` signs in it included.
+ * The code spans are the kit's, read as CommonMark does, `$` signs in one
+ * included; a backslash escapes the `$` after it, so `` \$`x`$ `` is a dollar and
+ * a code span.
  * @param chapter {string} the chapter's `src`, for errors
  * @param text {string} the paragraph, its lines joined by newlines
  * @param line {int} the paragraph's first line, from 1
@@ -350,60 +334,49 @@ def const PUNCTUATION as string init "!\"#$%&'()*+,-./:;<=>?@[\\]^_`\{|\}~";
  */
 export func inlinesIn(chapter as string, text as string, line as int) as list of Formula {
     def out as list of Formula;
+    def spans as list of kit.Span init kit.codeSpans($text);
+    if (len($spans) == 0) {
+        return $out;
+    }
     def chars as list of string init strings.chars($text);
-    def dollar as int init -2;
-    def i as int init 0;
-    while ($i < len($chars)) {
-        def ch as string init $chars[$i];
-        if (escapes($chars, $i)) {
-            $i = $i + 2;
+    # Where the last formula ended, and the line and offset counted up to.
+    def used as int init 0;
+    def at as int init $line;
+    def counted as int init 0;
+    for (def span in $spans) {
+        def dollar as int init $span.first - 1;
+        if ($dollar < $used or $chars[$dollar] != "$" or escaped($chars, $dollar) or
+            $span.last >= len($chars) or $chars[$span.last] != "$") {
             continue;
         }
-        if ($ch == "$") {
-            $dollar = $i;
-            $i = $i + 1;
-            continue;
+        def tex as string init spanText(strings.join(
+            $chars[$span.first + $span.size..$span.last - $span.size],
+            ""));
+        $at = $at + strings.count(strings.join($chars[$counted..$span.first], ""), "\n");
+        $counted = $span.first;
+        if (strings.trim($tex) == "") {
+            kit.failAt("plugin", $chapter, $at, "the inline formula is empty");
         }
-        if ($ch != "`") {
-            $i = $i + 1;
-            continue;
-        }
-        def size as int init runAt($chars, $i, "`");
-        def close as int init closingRun($chars, $i + $size, $size);
-        if ($close < 0) {
-            $i = $i + $size;
-            continue;
-        }
-        def stop as int init $close + $size;
-        if ($dollar == $i - 1 and $stop < len($chars) and $chars[$stop] == "$") {
-            def tex as string init spanText(strings.join($chars[$i + $size..$close], ""));
-            def at as int init $line +
-                strings.count(strings.join($chars[..$i], ""), "\n");
-            if (strings.trim($tex) == "") {
-                kit.failAt("plugin", $chapter, $at, "the inline formula is empty");
-            }
-            def formula as Formula init Formula{
-                chapter: $chapter,
-                line: $at,
-                display: false,
-                tex: $tex,
-                first: $i - 1,
-                last: $stop + 1,
-                indent: ""
-            };
-            checkSize($formula);
-            $out[] = $formula;
-            $i = $stop + 1;
-            continue;
-        }
-        $i = $stop;
+        def formula as Formula init Formula{
+            chapter: $chapter,
+            line: $at,
+            display: false,
+            tex: $tex,
+            first: $dollar,
+            last: $span.last + 1,
+            indent: "",
+            lead: ""
+        };
+        checkSize($formula);
+        $out[] = $formula;
+        $used = $span.last + 1;
     }
     return $out;
 }
 
 /**
- * A run of lines that may hold inline maths: consecutive lines outside fences
- * that are not blank, as Markdown's paragraphs, headings and list items are.
+ * A block that may hold inline maths: a paragraph, a heading, a table row, or
+ * any other that is not code.
  * @field first {int} the first line's index
  * @field last {int} the last line's index
  */
@@ -412,50 +385,22 @@ export def struct Block {
     last as int
 };
 
-# The columns a line is indented by, tabs to the next multiple of four.
-func columnsOf(line as string) {
-    def width as int init 0;
-    for (def ch in strings.chars($line)) {
-        if ($ch == " ") {
-            $width = $width + 1;
-        } elseif ($ch == "\t") {
-            $width = $width + 4 - $width % 4;
-        } else {
-            return $width;
-        }
-    }
-    return $width;
-}
-
 /**
- * The blocks of a chapter inline maths is looked for in.
- *
- * Fenced code is skipped, and so is a block whose first line is indented four
- * columns or more after a blank line, which is indented code at the top level.
- * A list item's continuation indented that far is skipped too; the README says
- * to indent less.
+ * The blocks of a chapter inline maths is looked for in: all but fenced and
+ * indented code.
  * @param lines {list of string} the chapter's lines
  * @return {list of Block} the blocks
  */
 export func blocksOf(lines as list of string) as list of Block {
     def out as list of Block;
-    def fenced as list of bool init kit.fencedLines(strings.join($lines, "\n"));
+    def blocks as kit.Blocks init kit.blocksIn(strings.join($lines, "\n"));
     def i as int init 0;
     while ($i < len($lines)) {
-        if ($fenced[$i] or strings.trim($lines[$i]) == "") {
-            $i = $i + 1;
-            continue;
+        def stop as int init kit.blockEnd($blocks, $i);
+        if (not lists.contains(["", "fence", "code"], $blocks.kinds[$i])) {
+            $out[] = Block{first: $i, last: $stop - 1};
         }
-        def j as int init $i;
-        while ($j + 1 < len($lines) and not $fenced[$j + 1] and
-            strings.trim($lines[$j + 1]) != "") {
-            $j = $j + 1;
-        }
-        def afterBlank as bool init $i == 0 or strings.trim($lines[$i - 1]) == "";
-        if (not ($afterBlank and columnsOf($lines[$i]) >= 4)) {
-            $out[] = Block{first: $i, last: $j};
-        }
-        $i = $j + 1;
+        $i = $stop;
     }
     return $out;
 }
@@ -516,14 +461,31 @@ export func messageOf(stderr as string, stdout as string) as string {
     return kit.firstLine($stdout);
 }
 
+# bounded is one call of the program for an item: a run past the deadline names the
+# first place that asked for it.
+func bounded(ctx as json.Value, item as json.Value, argv as list of string, input as string) {
+    try {
+        return kit.runWithin($argv, $input, json.asInt($ctx, "/timeoutSec"));
+    } catch (e) {
+        if ($e.kind != "timeout") {
+            throw $e;
+        }
+        kit.failAt(
+            "timeout",
+            json.asString($item, "/chapter"),
+            json.asInt($item, "/line"),
+            $e.message + "; `timeoutSec` allows more");
+    }
+}
+
 /**
  * Typeset one formula: the kit's worker, run concurrently.
- * @param ctx {json.Value} `program` and `args`, from `contextOf`
+ * @param ctx {json.Value} `program`, `args` and `timeoutSec`, from `contextOf`
  * @param item {json.Value} `tex`, `display`, and the `chapter` and `line` of
  *   the first place it was written
  * @return {string} the `<math>` element, its text encoded
  * @throws {Error} kind "plugin" for a formula KaTeX refuses; "limit" over the
- *   output cap
+ *   output cap; "timeout" past `timeoutSec`
  */
 export func typeset(ctx as json.Value, item as json.Value) as string {
     def chapter as string init json.asString($item, "/chapter");
@@ -536,7 +498,7 @@ export func typeset(ctx as json.Value, item as json.Value) as string {
     if (json.asBool($item, "/display")) {
         $argv[] = "-d";
     }
-    def ran as kit.Ran init kit.runProgram($argv, json.asString($item, "/tex"));
+    def ran as kit.Ran init bounded($ctx, $item, $argv, json.asString($item, "/tex"));
     if (not $ran.started) {
         kit.failAt("plugin", $chapter, $line, $program + ": " + $ran.message);
     }
@@ -571,7 +533,7 @@ func contextOf(s as Settings) {
         $args[] = json.encode($a);
     }
     return json.decode('{"program":' + json.encode($s.program) + ',"args":[' +
-        strings.join($args, ",") + ']}');
+        strings.join($args, ",") + '],"timeoutSec":' + json.encode($s.timeoutSec) + '}');
 }
 
 # The key a formula is typeset once under: the mode and the source.
@@ -586,25 +548,23 @@ func keyOf(f as Formula) {
 
 # displayBlock is a display element as an HTML block: the opening tag alone on
 # its line, which is what makes Markdown read a block, then the rest of the
-# element on the next, both at the fence's indentation.
-func displayBlock(markup as string, indent as string) {
+# element on the next, both where the fence stood.
+func displayBlock(markup as string, f as Formula) {
     def open as int init strings.indexOf($markup, ">");
-    return $indent + $markup[..$open + 1] + "\n" + $indent +
-        $markup[$open + 1..len($markup)];
+    return $f.lead + $markup[..$open + 1] + "\n" + $f.indent + $markup[$open + 1..];
 }
 
-# rewriteBlock replaces the inline formulas of one block, back to front so the
-# offsets stay good.
+# rewriteBlock replaces the inline formulas of one block.
 func rewriteBlock(text as string, formulas as list of Formula, typeset as map of string to string) {
-    def out as string init $text;
-    def k as int init len($formulas) - 1;
-    while ($k >= 0) {
-        def f as Formula init $formulas[$k];
-        $out = $out[..$f.first] + $typeset[keyOf($f)] +
-            $out[$f.last..len($out)];
-        $k = $k - 1;
+    def out as list of string;
+    def at as int init 0;
+    for (def f in $formulas) {
+        $out[] = $text[$at..$f.first];
+        $out[] = $typeset[keyOf($f)];
+        $at = $f.last;
     }
-    return $out;
+    $out[] = $text[$at..];
+    return strings.join($out, "");
 }
 
 /**
@@ -632,10 +592,11 @@ export func rewrite(
     while ($i < len($lines)) {
         if ($d < len($displays) and $displays[$d].first == $i) {
             def f as Formula init $displays[$d];
-            if (len($out) > 0 and strings.trim($out[len($out) - 1]) != "") {
+            if (len($out) > 0 and strings.trim($out[len($out) - 1]) != "" and
+                strings.trim($f.lead) == "") {
                 $out[] = "";
             }
-            $out[] = displayBlock($typeset[keyOf($f)], $f.indent);
+            $out[] = displayBlock($typeset[keyOf($f)], $f);
             $i = $f.last + 1;
             if ($i < len($lines) and strings.trim($lines[$i]) != "") {
                 $out[] = "";
@@ -664,7 +625,7 @@ export func rewrite(
 
 # missing says what to do about a katex that cannot be run.
 func checkProgram(s as Settings) {
-    def ran as kit.Ran init kit.runProgram([$s.program, "--version"], "");
+    def ran as kit.Ran init kit.runWithin([$s.program, "--version"], "", $s.timeoutSec);
     if (not $ran.started) {
         kit.fail(kit.missingProgram(
             $s.program,
@@ -701,7 +662,8 @@ func foundIn(src as string, content as string, inline as bool) {
         count: 0
     };
     $out.count = len($out.displays);
-    if (not $inline) {
+    # Inline maths needs a "$`".
+    if (not $inline or not strings.contains($content, "$`")) {
         return $out;
     }
     def lines as list of string init strings.split($content, "\n");
@@ -751,14 +713,17 @@ export func replyFor(req as json.Value) as string {
     for (def c in $chapters) {
         def all as list of Formula init $c.displays;
         for (def formulas in $c.inlines) {
-            $all = lists.concat($all, $formulas);
+            for (def f in $formulas) {
+                $all[] = $f;
+            }
         }
         for (def f in $all) {
-            if (maps.has($seen, keyOf($f))) {
+            def key as string init keyOf($f);
+            if (maps.has($seen, $key)) {
                 continue;
             }
-            $seen[keyOf($f)] = 1;
-            $keys[] = keyOf($f);
+            $seen[$key] = 1;
+            $keys[] = $key;
             $items[] = json.decode('{"tex":' + json.encode($f.tex) + ',"display":' +
                 json.encode($f.display) + ',"chapter":' + json.encode($f.chapter) +
                 ',"line":' + convert.toString($f.line) + '}');

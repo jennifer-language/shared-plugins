@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <jennifer@mplx.dev>
-# pragma-jennifer-version: >=0.30.0
+# pragma-jennifer-version: >=0.31.0
 
 /**
  * White-box tests for `lastmod.j`, run by `jennifer test lastmod_test.j`.
@@ -22,7 +22,7 @@ use path;
 # The interpreter image carries none - it is debian-slim, the interpreter and
 # ca-certificates - so the tests below cannot demand a repository. This plugin is
 # specified to work both ways, and `withoutGit` asserts the half a machine without
-# git can reach: nothing added, no error, no build stopped. The git half is
+# git can reach: a directory outside a checkout is left alone. The git half is
 # covered wherever git exists, which for CI means the image `scripts/ci-git-image.sh`
 # builds for exactly that job.
 func gitAvailable() {
@@ -42,7 +42,6 @@ func withoutGit() {
         return false;
     }
     testing.assertFalse(isCheckout(os.tempDir()));
-    testing.assertEqual(dateOf(os.tempDir(), "index.md", "%Y-%m-%d"), "");
     return true;
 }
 
@@ -140,11 +139,13 @@ func testAFileGitHasNeverSeenHasNoDate() {
     fs.removeAll($root);
 }
 
-func testADirectoryWithNoGitAnswersNothing() {
+func testACheckoutIsFoundFromADirectoryInIt() {
     def root as string init fs.makeTempDir(os.tempDir(), "lastmod-bare-");
     fs.writeString(path.join($root, "index.md"), "# Start\n");
     testing.assertFalse(isCheckout($root));
-    testing.assertEqual(dateOf($root, "index.md", "%Y-%m-%d"), "");
+    fs.mkdirAll(path.join($root, "docs"));
+    fs.writeString(path.join($root, ".git"), "gitdir: elsewhere\n");
+    testing.assertTrue(isCheckout(path.join($root, "docs")));
     fs.removeAll($root);
 }
 
@@ -222,4 +223,79 @@ func testRunRefusesARequestItCannotAnswer() {
     testing.assertEqual(run(strings.replace($req, '"preprocessor"', '"renderer"')), 1);
     testing.assertEqual(run(""), 1);
     fs.removeAll($root);
+}
+
+# What the plugin refused a book for, or "".
+func refusalFor(root as string) {
+    try {
+        replyFor(json.decode(requestFor($root, '{}')));
+    } catch (e) {
+        testing.assertEqual($e.kind, "plugin");
+        return $e.message;
+    }
+    return "";
+}
+
+# Git would give every chapter the date of the one commit it has.
+func testAShallowCheckoutIsRefused() {
+    if (withoutGit()) {
+        return;
+    }
+    def root as string init bookRepo();
+    def clone as string init $root + "-shallow";
+    os.run(["git", "clone", "-q", "--depth", "1", "file://" + $root, $clone]);
+    testing.assertContains(refusalFor($clone), "the checkout is shallow");
+    testing.assertContains(refusalFor($clone), "fetch-depth: 0");
+    fs.removeAll($clone);
+    fs.removeAll($root);
+}
+
+func testACheckoutGitCannotReadIsRefused() {
+    if (withoutGit()) {
+        return;
+    }
+    def root as string init fs.makeTempDir(os.tempDir(), "lastmod-broken-");
+    fs.writeString(path.join($root, ".git"), "gitdir: /no/such/place\n");
+    testing.assertContains(refusalFor($root), "git cannot date the chapters: fatal:");
+    fs.removeAll($root);
+}
+
+func testAMissingGitIsRefusedInACheckout() {
+    def root as string init fs.makeTempDir(os.tempDir(), "lastmod-nogit-");
+    def was as string init os.getEnv("PATH");
+    os.setEnv("PATH", $root);
+    defer os.setEnv("PATH", $was);
+    testing.assertEqual(refusalFor($root), "");
+    fs.mkdirAll(path.join($root, ".git"));
+    testing.assertContains(refusalFor($root), "install git");
+    fs.removeAll($root);
+}
+
+func testARepositoryWithNoCommitsChangesNothing() {
+    if (withoutGit()) {
+        return;
+    }
+    def root as string init fs.makeTempDir(os.tempDir(), "lastmod-empty-");
+    os.run(["git", "-C", $root, "init", "-q"]);
+    testing.assertEqual(refusalFor($root), "");
+    fs.removeAll($root);
+}
+
+# `[ab].md` is a file name, not a pattern that also matches `a.md`.
+func testAFileNameIsNotAPattern() {
+    if (withoutGit()) {
+        return;
+    }
+    def root as string init bookRepo();
+    fs.writeString(path.join($root, "[ix]ndex.md"), "x\n");
+    testing.assertEqual(dateOf($root, "[ix]ndex.md", "%Y-%m-%d"), "");
+    fs.removeAll($root);
+}
+
+func anUnknownSetting() {
+    replyFor(json.decode(requestFor(os.tempDir(), '{"lable":"x"}')));
+}
+
+func testAnUnknownSettingIsRefused() {
+    testing.assertThrows("anUnknownSetting", "plugin");
 }

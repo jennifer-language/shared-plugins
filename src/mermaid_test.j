@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 /**
  * White-box tests for `mermaid.j`, run by `jennifer test src/mermaid_test.j`
@@ -469,6 +469,21 @@ func testTheFirstFailureInTheBookIsReported() {
     cleanUp($files);
 }
 
+func testARunPastTheDeadlineNamesTheFence() {
+    def files as string init filesDir();
+    def threw as bool init false;
+    try {
+        replyTo($files, fakeSettings(',"timeoutSec":1'), one("a.md", "```mermaid\nHANG\n```\n"));
+    } catch (e) {
+        $threw = true;
+        testing.assertEqual($e.kind, "timeout");
+        testing.assertContains($e.message, "a.md:1: ");
+        testing.assertContains($e.message, "did not finish within 1 s; `timeoutSec` allows more");
+    }
+    testing.assertTrue($threw);
+    cleanUp($files);
+}
+
 func testARendererThatWritesNothingIsAnError() {
     def files as string init filesDir();
     def threw as bool init false;
@@ -622,4 +637,56 @@ func testMmdrDrawsTheSameBytesTwice() {
         return;
     }
     sameBytesTwice('{"renderer":"mmdr"}');
+}
+
+# What a diagram whose SVG holds `markup` is refused with, or "".
+func svgRefusal(markup as string) {
+    def files as string init filesDir();
+    def out as string init "";
+    try {
+        replyTo($files, fakeSettings(""), one("a.md", "```mermaid\nRAW " + $markup + "\n```\n"));
+    } catch (e) {
+        testing.assertEqual($e.kind, "plugin");
+        testing.assertEqual(len(fs.list($files)), 0);
+        $out = $e.message;
+    }
+    cleanUp($files);
+    return $out;
+}
+
+# The SVG is published beside the book, where opening it runs what it holds.
+func testAnSvgThatCouldRunAScriptIsRefused() {
+    testing.assertContains(svgRefusal("<script>x()</script>"), "it holds a <script>");
+    testing.assertContains(svgRefusal("<foreignObject/>"), "it holds a <foreignObject>");
+    testing.assertContains(svgRefusal('<g onclick="x()"/>'), "it holds an `onclick` attribute");
+    testing.assertContains(svgRefusal('<a href="javascript:x()"/>'), "it links to javascript:x()");
+    testing.assertContains(svgRefusal('<a xlink:href=" java&#9;script:x()"/>'), "it links to ");
+    testing.assertContains(svgRefusal("<g>"), "cannot be published");
+    testing.assertEqual(svgRefusal('<a href="https://example.com/"/>'), "");
+    testing.assertEqual(svgRefusal('<use href="#arrow"/>'), "");
+}
+
+func testAFailedPngLeavesNoFile() {
+    def files as string init filesDir();
+    def threw as bool init false;
+    try {
+        replyTo($files, fakeSettings(""), one("a.md", "```mermaid\nNOPNG\n```\n"));
+    } catch (e) {
+        $threw = true;
+    }
+    testing.assertTrue($threw);
+    testing.assertEqual(len(fs.list($files)), 0);
+    cleanUp($files);
+}
+
+func testADiagramInANestedItemStaysInTheItem() {
+    def nested as string init "1. one\n\n    - two\n\n      ```mermaid\n      x\n      ```\n";
+    testing.assertEqual(
+        rewrite($nested, diagramsIn("a.md", $nested), ["x.svg"]),
+        "1. one\n\n    - two\n\n      ![Diagram](x.svg)\n");
+    def marker as string init "- ```mermaid\n  x\n  ```\n";
+    testing.assertEqual(
+        rewrite($marker, diagramsIn("a.md", $marker), ["x.svg"]),
+        "- ![Diagram](x.svg)\n");
+    testing.assertEqual(len(diagramsIn("a.md", "> ```mermaid\n> x\n> ```\n")), 0);
 }

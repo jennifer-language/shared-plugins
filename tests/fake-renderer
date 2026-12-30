@@ -3,13 +3,17 @@
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
 #
 # A stand-in for merman-cli and mmdr, for src/mermaid_test.j. It takes either
-# command line, reads the diagram on stdin and writes a small text file where
-# `-o` says, recording the arguments in it so a test can see what it was asked.
+# command line, reads the diagram on stdin and writes a small SVG, or a text file
+# for a PNG, where `-o` says, recording the arguments in it so a test can see
+# what it was asked.
 #
 # The diagram steers it:
 #   BROKEN  exit 1 with a two-line message on stderr, as a real renderer does
 #   SLOW    sleep first, so a later diagram finishes before an earlier one
+#   HANG    do not finish
 #   SILENT  exit 0 and write nothing
+#   NOPNG   write a PNG and exit 1
+#   RAW     what follows on the line goes into the SVG as markup
 #
 # FAKE_RENDERER_DIR, when set, is where each call leaves a mark while it runs
 # and appends how many were running at once to `peak`.
@@ -43,6 +47,7 @@ if [ -n "${FAKE_RENDERER_DIR:-}" ]; then
 fi
 
 case "$diagram" in *SLOW*) sleep 0.5 ;; esac
+case "$diagram" in *HANG*) sleep 60 ;; esac
 case "$diagram" in
     *BROKEN*)
         echo "Diagram parse error: broken on purpose" >&2
@@ -56,7 +61,18 @@ if [ -n "$size" ]; then
     exit 0
 fi
 
+if [ "$format" = "svg" ]; then
+    {
+        echo '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">'
+        echo "<desc>$format: $args</desc>"
+        printf '%s\n' "$diagram" | sed -n 's/^RAW //p'
+        printf '<text>%s</text>\n</svg>\n' "$(printf '%s' "$diagram" | sed 's/&/\&amp;/g; s/</\&lt;/g')"
+    } > "$out"
+    exit 0
+fi
+
 {
     echo "$format: $args"
     printf '%s\n' "$diagram"
 } > "$out"
+case "$diagram" in *NOPNG*) exit 1 ;; esac

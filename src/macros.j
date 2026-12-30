@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <jennifer@mplx.dev>
-# pragma-jennifer-version: >=0.30.0
+# pragma-jennifer-version: >=0.31.0
 
 /**
  * Values a book writes once and uses everywhere.
@@ -30,6 +30,8 @@ use convert;
 use maps;
 use regex;
 import "./pluginkit.j" as kit;
+
+def const SETTINGS as list of string init ["vars", "env", "strict"];
 
 # `{{ name }}`, with the spaces optional. A name is a word, or words joined by
 # dots: `version`, `book.title`, `env.CI_COMMIT_TAG`.
@@ -61,23 +63,17 @@ func textOf(req as json.Value, at as string, name as string) {
  * publishing a token.
  * @param req {json.Value} the decoded request
  * @return {map of string to string} the names and their values
- * @throws {Error} kind "plugin" when a value has no printable shape, or a named
- *   environment variable is not set
+ * @throws {Error} kind "plugin" when `vars` is not a table, a value has no
+ *   printable shape, or a named environment variable is not set
  */
 export func valuesOf(req as json.Value) as map of string to string {
     def out as map of string to string;
-    $out["book.title"] = json.asString($req, "/book/title");
-    $out["book.description"] = json.asString($req, "/book/description");
-    $out["book.language"] = json.asString($req, "/book/language");
-    def authors as list of string;
-    for (def i in 0..json.length($req, "/book/authors")) {
-        $authors[] = json.asString($req, "/book/authors/" + convert.toString($i));
+    for (def key in ["title", "description", "language"]) {
+        $out["book." + $key] = kit.bookText($req, $key);
     }
-    $out["book.authors"] = strings.join($authors, ", ");
-    if (kit.hasSetting($req, "vars")) {
-        for (def name in json.keys($req, "/plugin/settings/vars")) {
-            $out[$name] = textOf($req, "/plugin/settings/vars/" + kit.pointerKey($name), $name);
-        }
+    $out["book.authors"] = strings.join(kit.bookAuthors($req), ", ");
+    for (def name in kit.settingTable($req, "vars")) {
+        $out[$name] = textOf($req, "/plugin/settings/vars/" + kit.pointerKey($name), $name);
     }
     for (def name in kit.settingTexts($req, "env", [])) {
         def value as string init os.getEnv($name);
@@ -96,11 +92,12 @@ func expandLine(
     values as map of string to string,
     strict as bool,
     where as string) {
-    def out as string init "";
+    def out as list of string;
     def at as int init 0;
     for (def m in regex.findAll(MACRO, $line)) {
         if ($m.start > 0 and $line[$m.start - 1..$m.start] == "\\") {
-            $out = $out + $line[$at..$m.start - 1] + $m.text;
+            $out[] = $line[$at..$m.start - 1];
+            $out[] = $m.text;
             $at = $m.end;
             continue;
         }
@@ -111,17 +108,19 @@ func expandLine(
             }
             continue;
         }
-        $out = $out + $line[$at..$m.start] + $values[$name];
+        $out[] = $line[$at..$m.start];
+        $out[] = $values[$name];
         $at = $m.end;
     }
-    return $out + $line[$at..len($line)];
+    $out[] = $line[$at..];
+    return strings.join($out, "");
 }
 
 /**
  * One chapter, with its macros expanded.
  *
- * Fenced code is left alone: a page showing what a macro looks like is a page
- * about macros, and expanding the example would make it a lie.
+ * Fenced and indented code is left alone: a page showing what a macro looks
+ * like is a page about macros, and expanding the example would make it a lie.
  * @param content {string} the chapter, as Markdown
  * @param values {map of string to string} the names and their values
  * @param strict {bool} whether an unknown name stops the build
@@ -134,6 +133,9 @@ export func expand(
     values as map of string to string,
     strict as bool,
     where as string) as string {
+    if (not strings.contains($content, '{{')) {
+        return $content;
+    }
     def out as list of string;
     def lines as list of string init strings.split($content, "\n");
     def fenced as list of bool init kit.fencedLines($content);
@@ -150,6 +152,7 @@ export func expand(
 
 # The reply: the chapters that carried a macro, and no others.
 func replyFor(req as json.Value) {
+    kit.checkSettings($req, SETTINGS);
     def values as map of string to string init valuesOf($req);
     def strict as bool init kit.settingBool($req, "strict", true);
     def replies as list of string;

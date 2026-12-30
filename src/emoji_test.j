@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <jennifer@mplx.dev>
-# pragma-jennifer-version: >=0.30.0
+# pragma-jennifer-version: >=0.31.0
 
 /**
  * White-box tests for `emoji.j`, run by `jennifer test src/emoji_test.j`.
@@ -125,4 +125,36 @@ func testRunRefusesARequestItCannotAnswer() {
     testing.assertEqual(run(strings.replace($req, '"api":1', '"api":2')), 1);
     testing.assertEqual(run(strings.replace($req, '"preprocessor"', '"renderer"')), 1);
     testing.assertEqual(run(""), 1);
+}
+
+func testCodeSpansAndContainedFencesAreLeftAlone() {
+    def span as string init "Write `:rocket:` for it, or ``a ` :rocket:``.\n";
+    testing.assertEqual(expand($span, codes()), $span);
+    def lines as string init "A `span over\n:rocket: two` lines.\n";
+    testing.assertEqual(expand($lines, codes()), $lines);
+    def fence as string init "- item\n\n  ```\n  :rocket:\n  ```\n";
+    testing.assertEqual(expand($fence, codes()), $fence);
+}
+
+func testABackslashPrintsTheShortcode() {
+    testing.assertEqual(expand('Write \:rocket: here.', codes()), "Write :rocket: here.");
+    testing.assertEqual(expand('Not \:known: here.', codes()), 'Not \:known: here.');
+}
+
+func anExtraNoShortcodeCanHave() {
+    table(json.decode(requestFor('{"extra":{"Big Rocket":"x"}}', "")));
+}
+
+func extraThatIsNoTable() {
+    table(json.decode(requestFor('{"extra":"x"}', "")));
+}
+
+func anUnknownSetting() {
+    replyFor(json.decode(requestFor('{"extras":{}}', "x")));
+}
+
+func testABadSettingIsRefused() {
+    testing.assertThrows("anExtraNoShortcodeCanHave", "plugin");
+    testing.assertThrows("extraThatIsNoTable", "plugin");
+    testing.assertThrows("anUnknownSetting", "plugin");
 }

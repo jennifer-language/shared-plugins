@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <jennifer@mplx.dev>
-# pragma-jennifer-version: >=0.30.0
+# pragma-jennifer-version: >=0.31.0
 
 /**
  * White-box tests for `apiref.j`, run by `jennifer test apiref_test.j`.
@@ -101,12 +101,6 @@ func testAnEmptyTableIsNothing() {
     testing.assertEqual(table($none, "Field"), "");
 }
 
-func testHeadingLevelsAreClamped() {
-    testing.assertEqual(clamped(1), 2);
-    testing.assertEqual(clamped(7), 6);
-    testing.assertEqual(clamped(3), 3);
-}
-
 # --- a whole tree ----------------------------------------------------
 
 func testTheModuleAndItsExportsReachThePage() {
@@ -178,7 +172,12 @@ func testAPathWithNoSourcesIsRefused() {
 func testTheDirectiveExpandsInPlace() {
     def root as string init sourceTree();
     def directive as string init '{{#apiref ' + $root + '}}';
-    def out as string init expand("# Reference\n\n" + $directive + "\n\nAfter.", 2, false);
+    def out as string init expand(
+        $root,
+        "a.md",
+        "# Reference\n\n" + $directive + "\n\nAfter.",
+        2,
+        false);
     testing.assertContains($out, "# Reference");
     testing.assertContains($out, "## `geo`");
     testing.assertContains($out, "After.");
@@ -191,7 +190,7 @@ func testWhatIsNotADirective() {
     # Raw strings: a cooked one reads `{{` as an interpolation slot.
     def inline as string init 'see {{#apiref src}} inline';
     def escaped as string init '\{{#apiref src}}';
-    def out as string init expand($inline + "\n" + $escaped, 2, false);
+    def out as string init expand(os.cwd(), "a.md", $inline + "\n" + $escaped, 2, false);
     testing.assertContains($out, $inline);
     testing.assertContains($out, '{{#apiref src}}');
     testing.assertFalse(strings.contains($out, $escaped));
@@ -208,7 +207,68 @@ func testRunRefusesARendererRequest() {
 }
 
 func testRunLeavesAChapterWithNoDirectiveAlone() {
-    def request as string init '{"api":1,"kind":"preprocessor","plugin":{"name":"apiref",' +
+    def request as string init '{"api":1,"kind":"preprocessor","book":{"src":"docs"},' +
+        '"plugin":{"name":"apiref",' +
         '"settings":{}},"entries":[],"chapters":[{"src":"a.md","content":"# A\n\nprose\n"}]}';
     testing.assertEqual(run($request), 0);
+}
+
+# What a directive was refused with, or "".
+func refusalOf(base as string, directive as string) {
+    try {
+        expand($base, "api.md", "x\n" + $directive + "\n", 2, false);
+    } catch (e) {
+        testing.assertEqual($e.kind, "plugin");
+        return $e.message;
+    }
+    return "";
+}
+
+func testADirectiveStaysInTheBuildsDirectory() {
+    def root as string init sourceTree();
+    def base as string init path.join($root, "project");
+    fs.mkdirAll(path.join($base, "src"));
+    fs.writeString(path.join($base, "src/note.txt"), "secret\n");
+    os.run(["cp", path.join($root, "geo.j"), path.join($base, "src/geo.j")]);
+    os.run(["ln", "-s", $root, path.join($base, "up")]);
+    for (def wanted in [$root, path.join($root, "geo.j"), path.join($base, ".."), "../", "up"]) {
+        testing.assertContains(
+            refusalOf($base, '{{#apiref ' + $wanted + '}}'),
+            "api.md:2: " + $wanted + ": outside the directory");
+    }
+    testing.assertContains(
+        refusalOf($base, '{{#apiref ' + path.join($base, "src/note.txt") + '}}'),
+        "not a Jennifer source");
+    testing.assertContains(refusalOf($base, '{{#apiref nowhere}}'), "api.md:2: nowhere: no such");
+    testing.assertEqual(refusalOf($base, '{{#apiref ' + path.join($base, "src") + '}}'), "");
+    fs.removeAll($root);
+}
+
+func testAMalformedDirectiveIsRefused() {
+    testing.assertContains(refusalOf(os.cwd(), '{{#apiref}}'), "api.md:2: not a directive");
+    testing.assertContains(refusalOf(os.cwd(), '{{#apiref src}} x'), "not a directive");
+}
+
+func withSettings(settings as string) {
+    reply('{"api":1,"kind":"preprocessor","book":{"src":"docs"},' +
+        '"plugin":{"name":"apiref","settings":' + $settings + '},"entries":[],"chapters":[]}');
+}
+
+func aDepthTooDeep() {
+    withSettings('{"depth":6}');
+}
+
+func aDepthOfNothing() {
+    withSettings('{"depth":0}');
+}
+
+func anUnknownSetting() {
+    withSettings('{"level":2}');
+}
+
+func testABadSettingIsRefused() {
+    withSettings('{"depth":5,"private":true}');
+    testing.assertThrows("aDepthTooDeep", "plugin");
+    testing.assertThrows("aDepthOfNothing", "plugin");
+    testing.assertThrows("anUnknownSetting", "plugin");
 }
