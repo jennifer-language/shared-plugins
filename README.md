@@ -13,7 +13,7 @@ consumer takes it straight from this repository.
 
 ```toml
 [decks]
-"@jennifer/plugins" = "^0.1.0"
+"@jennifer/plugins" = "^0.2.0"
 
 [sources]
 "@jennifer/plugins" = "https://git.jennifer-lang.dev/jennifer-language/shared-plugins.git"
